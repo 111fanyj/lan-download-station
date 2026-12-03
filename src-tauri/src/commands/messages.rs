@@ -39,6 +39,38 @@ pub async fn push_message(
 }
 
 #[tauri::command]
+pub async fn push_message_files(
+    state: State<'_, AppState>,
+    content: Option<String>,
+    paths: Vec<String>,
+) -> Result<MessageItem, String> {
+    let item = state
+        .message_manager
+        .push_files(content, paths)
+        .map_err(|e| e.to_string())?;
+
+    let status = state.http_server.status().await;
+    if !status.running {
+        let port = state
+            .settings
+            .read()
+            .expect("settings lock")
+            .preferred_port;
+        let _ = state
+            .http_server
+            .start(
+                port,
+                state.share_manager.clone(),
+                state.message_manager.clone(),
+                state.settings.clone(),
+            )
+            .await;
+    }
+
+    Ok(item)
+}
+
+#[tauri::command]
 pub fn delete_message(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state
         .message_manager

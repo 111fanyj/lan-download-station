@@ -398,5 +398,142 @@ async fn test_message_stream_sync_and_sse() {
     assert!(third_text.contains(&sent_item.id));
     assert!(third_text.contains("reply from html"));
 
+    // 8. Push file attachment in message stream -> SSE + download + Range 206
+    let attach_path = dir.path().join("msg_attach.txt");
+    std::fs::write(&attach_path, b"0123456789MESSAGEFILE").unwrap();
+    let file_msg = message_manager
+        .push_files(
+            Some("附件说明".into()),
+            vec![attach_path.to_string_lossy().to_string()],
+        )
+        .unwrap();
+    assert_eq!(file_msg.attachments.len(), 1);
+    let att = &file_msg.attachments[0];
+    assert_eq!(att.name, "msg_attach.txt");
+
+    let fourth_chunk = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sse_res.chunk(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let fourth_text = String::from_utf8_lossy(&fourth_chunk);
+    assert!(fourth_text.contains("msg_attach.txt"));
+
+    let dl_att = client
+        .get(format!(
+            "http://{addr}/messages/f/{}/{}?download=1",
+            file_msg.id, att.id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_att.status(), 200);
+    assert_eq!(dl_att.bytes().await.unwrap().as_ref(), b"0123456789MESSAGEFILE");
+
+    let range_att = client
+        .get(format!("http://{addr}/messages/f/{}/{}", file_msg.id, att.id))
+        .header("Range", "bytes=10-16")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(range_att.status(), 206);
+    assert_eq!(range_att.bytes().await.unwrap().as_ref(), b"MESSAGE");
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_range_max_downloads_empty_file_and_same_name_child() {
+    let dir = TempDir::new().unwrap();
+    let docs_dir = dir.path().join("docs");
+    std::fs::create_dir_all(&docs_dir).unwrap();
+    // Child file with the same name as the shared directory
+    std::fs::write(docs_dir.join("docs"), b"0123456789").unwrap();
+    // 0-byte file
+    std::fs::write(docs_dir.join("empty.html"), b"").unwrap();
+
+    let manager = Arc::new(ShareManager::new(None).unwrap());
+    let dir_share = manager
+        .create_share(CreateShareInput {
+            paths: vec![docs_dir.to_string_lossy().to_string()],
+            display_name: None,
+            is_public_listed: Some(false),
+            pin: None,
+            expires_in_seconds: None,
+            max_downloads: Some(1),
+        })
+        .unwrap();
+
+    let empty_share = manager
+        .create_share(CreateShareInput {
+            paths: vec![docs_dir.join("empty.html").to_string_lossy().to_string()],
+            display_name: None,
+            is_public_listed: Some(false),
+            pin: None,
+            expires_in_seconds: None,
+            max_downloads: Some(1),
+        })
+        .unwrap();
+
+    let (addr, handle) = spawn_test_server(manager.clone()).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Same-name child file inside single-dir root + multi-range with max_downloads=1
+    let p1 = client
+        .get(format!("http://{addr}/{}/f/docs", dir_share.token))
+        .header("Range", "bytes=0-4")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(p1.status(), 206);
+    assert_eq!(p1.bytes().await.unwrap().as_ref(), b"01234");
+
+    // Second range chunk must NOT be blocked by max_downloads=1
+    let p2 = client
+        .get(format!("http://{addr}/{}/f/docs", dir_share.token))
+        .header("Range", "bytes=5-9")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(p2.status(), 206);
+    assert_eq!(p2.bytes().await.unwrap().as_ref(), b"56789");
+
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    // After final byte is delivered, max_downloads=1 is reached
+    let p3 = client
+        .get(format!("http://{addr}/{}/f/docs", dir_share.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(p3.status(), 403);
+
+    // 2. Empty file includes security headers and respects max_downloads=1
+    let empty_res = client
+        .get(format!("http://{addr}/{}/f/empty.html", empty_share.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_res.status(), 200);
+    assert_eq!(
+        empty_res.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        empty_res.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+        Some("sandbox")
+    );
+    assert!(empty_res.bytes().await.unwrap().is_empty());
+
+    let empty_again = client
+        .get(format!("http://{addr}/{}/f/empty.html", empty_share.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_again.status(), 403);
+
     handle.abort();
 }

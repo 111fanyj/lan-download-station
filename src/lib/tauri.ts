@@ -82,11 +82,19 @@ export interface CreateShareInput {
   maxDownloads?: number;
 }
 
+export interface MessageFileDto {
+  id: string;
+  name: string;
+  size: number;
+  previewable: boolean;
+}
+
 export interface MessageItem {
   id: string;
   content: string;
   createdAt: number;
   sender: string;
+  attachments: MessageFileDto[];
 }
 
 export const api = {
@@ -112,6 +120,8 @@ export const api = {
   listMessages: () => invoke<MessageItem[]>("list_messages"),
   pushMessage: (content: string) =>
     invoke<MessageItem>("push_message", { content }),
+  pushMessageFiles: (paths: string[], content?: string) =>
+    invoke<MessageItem>("push_message_files", { content, paths }),
   deleteMessage: (id: string) => invoke<void>("delete_message", { id }),
   clearMessages: () => invoke<void>("clear_messages"),
 };

@@ -433,6 +433,11 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
 .msg-compose-foot {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
 .msg-tag {{ display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); margin-right: 6px; }}
 .msg-tag.web {{ border-color: var(--accent); color: var(--accent); }}
+.msg-files {{ display: flex; flex-direction: column; gap: 6px; }}
+.msg-file-row {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); }}
+.msg-file-meta {{ min-width: 0; flex: 1; }}
+.msg-file-name {{ font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.msg-file-size {{ font-size: 11px; color: var(--muted); }}
 </style></head><body>
 <div class="wrap msg-wrap" id="msg-wrap">
   <div class="card split-files" id="split-files">
@@ -520,6 +525,14 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }}
 
+  function fmtBytes(bytes) {{
+    if (!bytes) return '0 B';
+    var u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var v = bytes, i = 0;
+    while (v >= 1024 && i < u.length - 1) {{ v /= 1024; i++; }}
+    return i === 0 ? bytes + ' B' : v.toFixed(1) + ' ' + u[i];
+  }}
+
   function fallbackCopy(text, onOk) {{
     var ta = document.createElement('textarea');
     ta.value = text;
@@ -560,13 +573,14 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
   function render() {{
     if (!listEl) return;
     listEl.innerHTML = '';
+    var hasLatestText = messages.some(function(m) {{ return m.content && m.content.length > 0; }});
     if (copyLatestBtn) {{
-      copyLatestBtn.style.display = messages.length > 0 ? '' : 'none';
+      copyLatestBtn.style.display = hasLatestText ? '' : 'none';
     }}
     if (!messages.length) {{
       var empty = document.createElement('div');
       empty.className = 'msg-empty';
-      empty.textContent = '暂无消息，请在桌面客户端粘贴并发送文本。';
+      empty.textContent = '暂无消息，请在桌面客户端粘贴文本或下发文件。';
       listEl.appendChild(empty);
       return;
     }}
@@ -586,31 +600,77 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
       timeSpan.appendChild(tag);
       timeSpan.appendChild(document.createTextNode((idx === 0 ? '最新 · ' : '') + formatTs(item.createdAt)));
 
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn';
-      btn.textContent = '一键复制';
-      btn.addEventListener('click', function() {{
-        copyText(item.content, btn);
-      }});
-
       head.appendChild(timeSpan);
-      head.appendChild(btn);
-
-      var body = document.createElement('pre');
-      body.className = 'msg-body';
-      body.textContent = item.content;
+      if (item.content) {{
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn';
+        btn.textContent = '一键复制';
+        btn.addEventListener('click', function() {{
+          copyText(item.content, btn);
+        }});
+        head.appendChild(btn);
+      }}
 
       card.appendChild(head);
-      card.appendChild(body);
+      if (item.content) {{
+        var body = document.createElement('pre');
+        body.className = 'msg-body';
+        body.textContent = item.content;
+        card.appendChild(body);
+      }}
+      if (Array.isArray(item.attachments) && item.attachments.length > 0) {{
+        var filesBox = document.createElement('div');
+        filesBox.className = 'msg-files';
+        item.attachments.forEach(function(f) {{
+          var row = document.createElement('div');
+          row.className = 'msg-file-row';
+
+          var meta = document.createElement('div');
+          meta.className = 'msg-file-meta';
+          var nm = document.createElement('div');
+          nm.className = 'msg-file-name';
+          nm.textContent = f.name;
+          var sz = document.createElement('div');
+          sz.className = 'msg-file-size';
+          sz.textContent = fmtBytes(f.size);
+          meta.appendChild(nm);
+          meta.appendChild(sz);
+
+          var acts = document.createElement('div');
+          acts.style.display = 'flex';
+          acts.style.gap = '6px';
+          acts.style.flexShrink = '0';
+          var baseFileUrl = '/messages/f/' + encodeURIComponent(item.id) + '/' + encodeURIComponent(f.id);
+          if (f.previewable) {{
+            var prev = document.createElement('a');
+            prev.className = 'mini-btn';
+            prev.href = baseFileUrl;
+            prev.target = '_blank';
+            prev.textContent = '预览';
+            acts.appendChild(prev);
+          }}
+          var dl = document.createElement('a');
+          dl.className = 'mini-btn';
+          dl.href = baseFileUrl + '?download=1';
+          dl.textContent = '下载';
+          acts.appendChild(dl);
+
+          row.appendChild(meta);
+          row.appendChild(acts);
+          filesBox.appendChild(row);
+        }});
+        card.appendChild(filesBox);
+      }}
       listEl.appendChild(card);
     }});
   }}
 
   if (copyLatestBtn) {{
     copyLatestBtn.addEventListener('click', function() {{
-      if (messages.length > 0) {{
-        copyText(messages[0].content, copyLatestBtn);
+      var found = messages.find(function(m) {{ return m.content && m.content.length > 0; }});
+      if (found) {{
+        copyText(found.content, copyLatestBtn);
       }}
     }});
   }}

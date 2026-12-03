@@ -1,5 +1,5 @@
 use crate::error::AppResult;
-use crate::messages::MessageItem;
+use crate::messages::{MessageFileDto, MessageFileRecord, MessageItem};
 use crate::shares::{Share, SharePermission, ShareRoot, ShareStatus};
 use rand::Rng;
 use rusqlite::{params, Connection};
@@ -95,12 +95,17 @@ impl SqliteStore {
                 id TEXT PRIMARY KEY,
                 content TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
-                sender TEXT NOT NULL DEFAULT 'desktop'
+                sender TEXT NOT NULL DEFAULT 'desktop',
+                attachments_json TEXT NOT NULL DEFAULT '[]'
             );
             ",
         )?;
         let _ = conn.execute(
             "ALTER TABLE messages ADD COLUMN sender TEXT NOT NULL DEFAULT 'desktop'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
             [],
         );
         Ok(Self {
@@ -254,27 +259,41 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn insert_message(&self, msg: &MessageItem) -> AppResult<()> {
+    pub fn insert_message(
+        &self,
+        msg: &MessageItem,
+        records: &[MessageFileRecord],
+    ) -> AppResult<()> {
         let conn = self.conn.lock().expect("sqlite lock poisoned");
+        let attachments_json = serde_json::to_string(records)
+            .map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
         conn.execute(
-            "INSERT INTO messages (id, content, created_at, sender) VALUES (?1, ?2, ?3, ?4)",
-            params![msg.id, msg.content, msg.created_at, msg.sender],
+            "INSERT INTO messages (id, content, created_at, sender, attachments_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![msg.id, msg.content, msg.created_at, msg.sender, attachments_json],
         )?;
         Ok(())
     }
 
-    pub fn load_messages(&self) -> AppResult<Vec<MessageItem>> {
+    pub fn load_messages_with_files(&self) -> AppResult<Vec<(MessageItem, Vec<MessageFileRecord>)>> {
         let conn = self.conn.lock().expect("sqlite lock poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, content, created_at, sender FROM messages ORDER BY created_at DESC",
+            "SELECT id, content, created_at, sender, attachments_json FROM messages ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
-            Ok(MessageItem {
-                id: row.get(0)?,
-                content: row.get(1)?,
-                created_at: row.get(2)?,
-                sender: row.get(3)?,
-            })
+            let att_json: String = row.get(4)?;
+            let records: Vec<MessageFileRecord> =
+                serde_json::from_str(&att_json).unwrap_or_default();
+            let attachments = records.iter().map(MessageFileDto::from).collect();
+            Ok((
+                MessageItem {
+                    id: row.get(0)?,
+                    content: row.get(1)?,
+                    created_at: row.get(2)?,
+                    sender: row.get(3)?,
+                    attachments,
+                },
+                records,
+            ))
         })?;
         let mut list = Vec::new();
         for item in rows {

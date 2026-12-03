@@ -49,6 +49,7 @@ export function App() {
   const applyTelemetry = useAppStore((s) => s.applyTelemetry);
   const applyMessages = useAppStore((s) => s.applyMessages);
   const createShare = useAppStore((s) => s.createShare);
+  const pushMessageFiles = useAppStore((s) => s.pushMessageFiles);
   const toggleServer = useAppStore((s) => s.toggleServer);
   const runDiagnostics = useAppStore((s) => s.runDiagnostics);
   const getActiveIp = useAppStore((s) => s.getActiveIp);
@@ -81,7 +82,11 @@ export function App() {
       } else if (ev.payload.type === "drop") {
         setIsDraggingOver(false);
         if (ev.payload.paths.length > 0) {
-          createShare({ paths: ev.payload.paths });
+          if (useAppStore.getState().tab === "messages") {
+            void pushMessageFiles(ev.payload.paths);
+          } else {
+            void createShare({ paths: ev.payload.paths });
+          }
         }
       }
     });
@@ -91,7 +96,7 @@ export function App() {
       unlistenMessages.then((fn) => fn());
       unlistenDrop.then((fn) => fn());
     };
-  }, [bootstrap, applyTelemetry, applyMessages, createShare]);
+  }, [bootstrap, applyTelemetry, applyMessages, createShare, pushMessageFiles]);
 
   useEffect(() => {
     const root = document.documentElement;

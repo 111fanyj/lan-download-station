@@ -22,6 +22,7 @@ struct TrackedFileStream {
     share_id: String,
     expected_bytes: u64,
     sent_bytes: u64,
+    count_as_download: bool,
     finished: bool,
 }
 
@@ -46,8 +47,11 @@ impl Stream for TrackedFileStream {
                     };
                     self.manager.finish_transfer(&self.transfer.id, status);
                     if status == TransferStatus::Completed {
-                        self.manager
-                            .record_download_completed(&self.share_id, self.sent_bytes);
+                        self.manager.record_download_completed(
+                            &self.share_id,
+                            self.sent_bytes,
+                            self.count_as_download,
+                        );
                     }
                 }
             }
@@ -68,8 +72,18 @@ impl Drop for TrackedFileStream {
     fn drop(&mut self) {
         if !self.finished {
             self.finished = true;
-            self.manager
-                .finish_transfer(&self.transfer.id, TransferStatus::Cancelled);
+            if self.sent_bytes >= self.expected_bytes {
+                self.manager
+                    .finish_transfer(&self.transfer.id, TransferStatus::Completed);
+                self.manager.record_download_completed(
+                    &self.share_id,
+                    self.sent_bytes,
+                    self.count_as_download,
+                );
+            } else {
+                self.manager
+                    .finish_transfer(&self.transfer.id, TransferStatus::Cancelled);
+            }
         }
     }
 }
@@ -155,26 +169,29 @@ pub async fn serve_file(
     let (status, start, end) = match parsed_range {
         RangeParseResult::NoneOrFallback => {
             if file_size == 0 {
-                let mut res = Response::new(Body::empty());
-                *res.status_mut() = StatusCode::OK;
-                let h = res.headers_mut();
-                h.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
-                h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-                if let Ok(v) = HeaderValue::from_str(&etag) {
-                    h.insert(header::ETAG, v);
+                let mut builder = Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_LENGTH, "0")
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::ETAG, &etag)
+                    .header(header::LAST_MODIFIED, &last_modified)
+                    .header(header::CONTENT_TYPE, &mime)
+                    .header(
+                        header::CONTENT_DISPOSITION,
+                        build_content_disposition(&file_name, as_attachment),
+                    )
+                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                if risky {
+                    builder = builder.header(header::CONTENT_SECURITY_POLICY, "sandbox");
                 }
-                if let Ok(v) = HeaderValue::from_str(&last_modified) {
-                    h.insert(header::LAST_MODIFIED, v);
+                if method != Method::HEAD {
+                    let transfer = manager.start_transfer(share_id, remote_addr, file_name, 0);
+                    manager.finish_transfer(&transfer.id, TransferStatus::Completed);
+                    manager.record_download_completed(share_id, 0, true);
                 }
-                if let Ok(v) = HeaderValue::from_str(&mime) {
-                    h.insert(header::CONTENT_TYPE, v);
-                }
-                if let Ok(v) =
-                    HeaderValue::from_str(&build_content_disposition(&file_name, as_attachment))
-                {
-                    h.insert(header::CONTENT_DISPOSITION, v);
-                }
-                return res;
+                return builder
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
             }
             (StatusCode::OK, 0, file_size - 1)
         }
@@ -189,6 +206,7 @@ pub async fn serve_file(
     };
 
     let content_len = end - start + 1;
+    let count_as_download = status == StatusCode::OK || end + 1 == file_size;
 
     let mut builder = Response::builder().status(status);
     builder = builder
@@ -224,6 +242,9 @@ pub async fn serve_file(
         return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to open file").into_response();
     };
 
+    let buf_size = buffer_bytes.clamp(64 * 1024, 4 * 1024 * 1024);
+    file.set_max_buf_size(buf_size);
+
     if start > 0 {
         if file.seek(SeekFrom::Start(start)).await.is_err() {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
@@ -231,7 +252,6 @@ pub async fn serve_file(
     }
 
     let take = file.take(content_len);
-    let buf_size = buffer_bytes.clamp(64 * 1024, 4 * 1024 * 1024);
     let reader_stream = ReaderStream::with_capacity(take, buf_size);
 
     let transfer = manager.start_transfer(share_id, remote_addr, file_name, content_len);
@@ -242,6 +262,7 @@ pub async fn serve_file(
         share_id: share_id.to_string(),
         expected_bytes: content_len,
         sent_bytes: 0,
+        count_as_download,
         finished: false,
     };
 

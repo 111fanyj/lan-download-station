@@ -68,6 +68,10 @@ pub fn build_router(state: HttpAppState) -> Router {
         .route("/messages/auth", post(submit_message_auth))
         .route("/messages/api/list", get(api_messages_list))
         .route("/messages/api/send", post(api_messages_send))
+        .route(
+            "/messages/f/{msg_id}/{file_id}",
+            get(serve_message_file).head(serve_message_file),
+        )
         .route("/messages/events", get(messages_sse))
         .route("/{token}", get(share_index))
         .route("/{token}/", get(share_index))
@@ -182,6 +186,40 @@ async fn api_messages_send(
         )
             .into_response(),
     }
+}
+
+async fn serve_message_file(
+    State(state): State<HttpAppState>,
+    Path((msg_id, file_id)): Path<(String, String)>,
+    Query(query): Query<FileQuery>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if !is_msg_authorized(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let Some(disk_path) = state.message_manager.resolve_file(&msg_id, &file_id) else {
+        return (StatusCode::NOT_FOUND, "文件不存在或已删除").into_response();
+    };
+    let buf_kb = state
+        .settings
+        .read()
+        .expect("settings lock")
+        .read_buffer_kb;
+    let force_download = query.download.as_deref() == Some("1");
+
+    serve_file(
+        method,
+        headers,
+        &disk_path,
+        &format!("msg:{msg_id}"),
+        addr.ip().to_string(),
+        force_download,
+        buf_kb * 1024,
+        Arc::clone(&state.manager),
+    )
+    .await
 }
 
 async fn messages_sse(
@@ -377,17 +415,17 @@ async fn serve_share_archive(
         }
     }
 
-    let hide_sys = state
-        .settings
-        .read()
-        .expect("settings lock")
-        .hide_system_files;
+    let (hide_sys, buf_kb) = {
+        let s = state.settings.read().expect("settings lock");
+        (s.hide_system_files, s.read_buffer_kb)
+    };
 
     serve_archive(
         share,
         selected_paths,
         addr.ip().to_string(),
         hide_sys,
+        buf_kb * 1024,
         Arc::clone(&state.manager),
     )
     .await

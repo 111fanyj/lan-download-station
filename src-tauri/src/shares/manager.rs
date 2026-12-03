@@ -444,12 +444,14 @@ impl ShareManager {
         }
     }
 
-    pub fn record_download_completed(&self, share_id: &str, bytes: u64) {
+    pub fn record_download_completed(&self, share_id: &str, bytes: u64, increment_count: bool) {
         let mut updated = None;
         {
             let mut guard = self.shares.write().expect("shares lock poisoned");
             if let Some(sh) = guard.iter_mut().find(|s| s.id == share_id) {
-                sh.download_count = sh.download_count.saturating_add(1);
+                if increment_count {
+                    sh.download_count = sh.download_count.saturating_add(1);
+                }
                 sh.downloaded_bytes = sh.downloaded_bytes.saturating_add(bytes);
                 updated = Some(sh.clone());
             }
@@ -584,13 +586,19 @@ impl ShareManager {
         let first = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("");
 
-        let root = if share.roots.len() == 1 && share.roots[0].virtual_name != first {
-            if !share.roots[0].is_dir {
-                return Err(AppError::NotFound("文件不存在".into()));
+        let root = if share.roots.len() == 1 && share.roots[0].is_dir {
+            if share.roots[0].virtual_name != first {
+                // Allow /f/<subpath> directly inside single dir root
+                let candidate = resolve_under_root(&share.roots[0].source_path, &rel)?;
+                return Ok((candidate, rel));
             }
-            // Allow /f/<subpath> directly inside single dir root
-            let candidate = resolve_under_root(&share.roots[0].source_path, &rel)?;
-            return Ok((candidate, rel));
+            // Disambiguate when a child inside single-dir root has the same name as root.virtual_name
+            if rest.is_empty() {
+                if let Ok(candidate) = resolve_under_root(&share.roots[0].source_path, &rel) {
+                    return Ok((candidate, rel));
+                }
+            }
+            &share.roots[0]
         } else {
             share
                 .roots

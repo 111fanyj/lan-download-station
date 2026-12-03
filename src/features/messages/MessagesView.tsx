@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
+import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Check,
   Copy,
   ExternalLink,
+  FilePlus2,
   KeyRound,
+  Paperclip,
   QrCode,
   RefreshCw,
   Send,
@@ -13,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useAppStore } from "../../lib/store";
+import { formatBytes } from "../../lib/tauri";
 import styles from "../../app/App.module.css";
 
 function formatTime(ms: number): string {
@@ -29,6 +33,7 @@ export function MessagesView() {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const regenerateMessageCode = useAppStore((s) => s.regenerateMessageCode);
   const pushMessage = useAppStore((s) => s.pushMessage);
+  const pushMessageFiles = useAppStore((s) => s.pushMessageFiles);
   const deleteMessage = useAppStore((s) => s.deleteMessage);
   const clearMessages = useAppStore((s) => s.clearMessages);
   const buildMessagesUrl = useAppStore((s) => s.buildMessagesUrl);
@@ -69,6 +74,21 @@ export function MessagesView() {
     const ok = await pushMessage(draft);
     setSending(false);
     if (ok) {
+      setDraft("");
+    }
+  };
+
+  const handlePickFiles = async () => {
+    if (sending) return;
+    const selected = await open({ multiple: true, directory: false });
+    if (!selected) return;
+    const paths = Array.isArray(selected) ? selected : [selected];
+    if (paths.length === 0) return;
+    setSending(true);
+    const caption = draft.trim() || undefined;
+    const ok = await pushMessageFiles(paths, caption);
+    setSending(false);
+    if (ok && caption) {
       setDraft("");
     }
   };
@@ -228,6 +248,14 @@ export function MessagesView() {
                 </button>
               )}
               <button
+                className={styles.btn}
+                disabled={sending}
+                onClick={() => void handlePickFiles()}
+              >
+                <FilePlus2 size={14} />
+                下发文件
+              </button>
+              <button
                 className={styles.btnPrimary}
                 disabled={!draft.trim() || sending}
                 onClick={() => void handleSend()}
@@ -290,17 +318,19 @@ export function MessagesView() {
                     </span>
                   </div>
                   <div className={styles.rowActions}>
-                    <button
-                      className={styles.btn}
-                      onClick={() => void handleCopyItem(item.id, item.content)}
-                    >
-                      {copiedId === item.id ? (
-                        <Check size={14} />
-                      ) : (
-                        <Copy size={14} />
-                      )}
-                      {copiedId === item.id ? "已复制" : "一键复制"}
-                    </button>
+                    {item.content && (
+                      <button
+                        className={styles.btn}
+                        onClick={() => void handleCopyItem(item.id, item.content)}
+                      >
+                        {copiedId === item.id ? (
+                          <Check size={14} />
+                        ) : (
+                          <Copy size={14} />
+                        )}
+                        {copiedId === item.id ? "已复制" : "一键复制"}
+                      </button>
+                    )}
                     <button
                       className={styles.btn}
                       onClick={() => void deleteMessage(item.id)}
@@ -310,23 +340,67 @@ export function MessagesView() {
                     </button>
                   </div>
                 </div>
-                <pre
-                  style={{
-                    margin: 0,
-                    padding: 10,
-                    borderRadius: 8,
-                    border: "1px solid var(--border)",
-                    background: "var(--surface, var(--card))",
-                    fontFamily:
-                      "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                    fontSize: 13,
-                    lineHeight: 1.5,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  {item.content}
-                </pre>
+                {item.content && (
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 10,
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                      background: "var(--surface, var(--card))",
+                      fontFamily:
+                        "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                      fontSize: 13,
+                      lineHeight: 1.5,
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {item.content}
+                  </pre>
+                )}
+                {item.attachments && item.attachments.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {item.attachments.map((f) => (
+                      <div
+                        key={f.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          border: "1px solid var(--border)",
+                          background: "var(--surface, var(--card))",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            minWidth: 0,
+                          }}
+                        >
+                          <Paperclip size={14} color="var(--accent)" />
+                          <span
+                            style={{
+                              fontSize: 13,
+                              fontWeight: 500,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {f.name}
+                          </span>
+                        </div>
+                        <span className={styles.muted}>{formatBytes(f.size)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>

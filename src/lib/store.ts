@@ -49,6 +49,7 @@ interface AppStore {
   updateSettings: (next: AppSettings) => Promise<void>;
   regenerateMessageCode: () => Promise<void>;
   pushMessage: (content: string) => Promise<boolean>;
+  pushMessageFiles: (paths: string[], content?: string) => Promise<boolean>;
   deleteMessage: (id: string) => Promise<void>;
   clearMessages: () => Promise<void>;
   getActiveIp: () => string;
@@ -192,6 +193,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
   pushMessage: async (content) => {
     try {
       await api.pushMessage(content);
+      const [messages, server] = await Promise.all([
+        api.listMessages(),
+        api.getServerStatus(),
+      ]);
+      set({ messages, server, errorMsg: null });
+      return true;
+    } catch (e) {
+      set({ errorMsg: String(e) });
+      return false;
+    }
+  },
+
+  pushMessageFiles: async (paths, content) => {
+    try {
+      await api.pushMessageFiles(paths, content);
       const [messages, server] = await Promise.all([
         api.listMessages(),
         api.getServerStatus(),

@@ -18,6 +18,51 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
+#[derive(Default)]
+struct KeepAwakeGuard {
+    #[cfg(target_os = "macos")]
+    child: Option<std::process::Child>,
+}
+
+impl KeepAwakeGuard {
+    fn set_active(&mut self, active: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            if active {
+                let alive = self
+                    .child
+                    .as_mut()
+                    .and_then(|c| c.try_wait().ok())
+                    .map(|status| status.is_none())
+                    .unwrap_or(false);
+                if !alive {
+                    let pid = std::process::id().to_string();
+                    self.child = std::process::Command::new("/usr/bin/caffeinate")
+                        .args(["-i", "-w", &pid])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .ok();
+                }
+            } else if let Some(mut child) = self.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = active;
+        }
+    }
+}
+
+impl Drop for KeepAwakeGuard {
+    fn drop(&mut self) {
+        self.set_active(false);
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TelemetryPayload {
@@ -76,11 +121,19 @@ pub fn run() {
 
             // Push aggregated telemetry every 500ms to avoid IPC storm
             let handle = app.handle().clone();
+            let settings_tick = settings.clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_millis(500));
+                let mut keep_awake = KeepAwakeGuard::default();
                 loop {
                     ticker.tick().await;
                     let (transfers, total_speed_bps) = share_manager.snapshot_transfers(500);
+                    let should_keep_awake = settings_tick
+                        .read()
+                        .map(|s| s.keep_awake_on_transfer)
+                        .unwrap_or(false)
+                        && share_manager.has_active_transfers();
+                    keep_awake.set_active(should_keep_awake);
                     let shares = share_manager.list_shares();
                     let _ = handle.emit(
                         "telemetry-tick",
@@ -128,6 +181,7 @@ pub fn run() {
             commands::server::stop_server,
             commands::messages::list_messages,
             commands::messages::push_message,
+            commands::messages::push_message_files,
             commands::messages::delete_message,
             commands::messages::clear_messages,
         ])
