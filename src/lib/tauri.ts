@@ -1,0 +1,119 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type InterfaceKind = "ethernet" | "wifi" | "vpn" | "virtual" | "other";
+
+export interface NetworkAddressInfo {
+  name: string;
+  ip: string;
+  isIpv4: boolean;
+  kind: InterfaceKind;
+  isRecommended: boolean;
+}
+
+export interface ServerStatusDto {
+  running: boolean;
+  port: number | null;
+  lastError: string | null;
+}
+
+export interface ShareRoot {
+  sourcePath: string;
+  virtualName: string;
+  isDir: boolean;
+}
+
+export type ShareStatus = "active" | "paused" | "stopped";
+
+export interface ShareSummaryDto {
+  id: string;
+  token: string;
+  displayName: string;
+  roots: ShareRoot[];
+  isPublicListed: boolean;
+  hasPin: boolean;
+  createdAt: number;
+  expiresAt: number | null;
+  maxDownloads: number | null;
+  downloadCount: number;
+  downloadedBytes: number;
+  status: ShareStatus;
+  totalFiles: number | null;
+  totalBytes: number | null;
+  activeTransfers: number;
+}
+
+export type TransferStatus = "active" | "completed" | "cancelled" | "failed";
+
+export interface TransferSessionDto {
+  id: string;
+  shareId: string;
+  remoteAddr: string;
+  fileName: string;
+  bytesTotal: number;
+  bytesSent: number;
+  speedBps: number;
+  startedAt: number;
+  status: TransferStatus;
+}
+
+export interface AppSettings {
+  preferredPort: number;
+  readBufferKb: number;
+  hideSystemFiles: boolean;
+  keepAwakeOnTransfer: boolean;
+  selectedIp: string | null;
+  theme: "system" | "light" | "dark";
+}
+
+export interface DiagnosticItem {
+  id: string;
+  title: string;
+  status: "ok" | "warn" | "error";
+  detail: string;
+}
+
+export interface CreateShareInput {
+  paths: string[];
+  displayName?: string;
+  isPublicListed?: boolean;
+  pin?: string;
+  expiresInSeconds?: number;
+  maxDownloads?: number;
+}
+
+export const api = {
+  createShare: (input: CreateShareInput) =>
+    invoke<ShareSummaryDto>("create_share", { input }),
+  listShares: () => invoke<ShareSummaryDto[]>("list_shares"),
+  setShareStatus: (id: string, status: ShareStatus) =>
+    invoke<ShareSummaryDto>("set_share_status", { id, status }),
+  deleteShare: (id: string) => invoke<void>("delete_share", { id }),
+  listTransfers: () => invoke<TransferSessionDto[]>("list_transfers"),
+  clearFinishedTransfers: () => invoke<void>("clear_finished_transfers"),
+  getNetworkAddresses: () =>
+    invoke<NetworkAddressInfo[]>("get_network_addresses"),
+  runDiagnostics: () => invoke<DiagnosticItem[]>("run_diagnostics"),
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  updateSettings: (settings: AppSettings) =>
+    invoke<AppSettings>("update_settings", { settings }),
+  getServerStatus: () => invoke<ServerStatusDto>("get_server_status"),
+  startServer: () => invoke<ServerStatusDto>("start_server"),
+  stopServer: () => invoke<ServerStatusDto>("stop_server"),
+};
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined) return "计算中...";
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return idx === 0 ? `${bytes} B` : `${val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatSpeed(bps: number): string {
+  return `${formatBytes(bps)}/s`;
+}

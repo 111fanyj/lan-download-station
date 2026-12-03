@@ -1,0 +1,109 @@
+pub mod app_state;
+pub mod commands;
+pub mod diagnostics;
+pub mod error;
+pub mod network;
+pub mod server;
+pub mod shares;
+pub mod storage;
+
+use crate::app_state::AppState;
+use crate::server::HttpServerController;
+use crate::shares::{ShareManager, ShareSummaryDto, TransferSessionDto};
+use crate::storage::sqlite::SqliteStore;
+use serde::Serialize;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tauri::{Emitter, Manager};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TelemetryPayload {
+    total_speed_bps: u64,
+    transfers: Vec<TransferSessionDto>,
+    shares: Vec<ShareSummaryDto>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "lan_download_station_lib=info".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("failed to resolve app data dir");
+            let db_path = app_data_dir.join("lan_download_station.db");
+
+            let store = Arc::new(SqliteStore::open(&db_path).expect("failed to open sqlite"));
+            let settings = Arc::new(RwLock::new(
+                store.load_settings().unwrap_or_default(),
+            ));
+            let share_manager =
+                Arc::new(ShareManager::new(Some(store.clone())).expect("failed to init shares"));
+            let http_server = Arc::new(HttpServerController::new());
+
+            let state = AppState {
+                store,
+                share_manager: share_manager.clone(),
+                http_server: http_server.clone(),
+                settings: settings.clone(),
+            };
+            app.manage(state);
+
+            // Auto-start HTTP server on launch so QR codes & links work immediately
+            let preferred_port = settings.read().expect("settings lock").preferred_port;
+            let mgr_start = share_manager.clone();
+            let set_start = settings.clone();
+            let srv_start = http_server.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = srv_start.start(preferred_port, mgr_start, set_start).await;
+            });
+
+            // Push aggregated telemetry every 500ms to avoid IPC storm
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_millis(500));
+                loop {
+                    ticker.tick().await;
+                    let (transfers, total_speed_bps) = share_manager.snapshot_transfers(500);
+                    let shares = share_manager.list_shares();
+                    let _ = handle.emit(
+                        "telemetry-tick",
+                        TelemetryPayload {
+                            total_speed_bps,
+                            transfers,
+                            shares,
+                        },
+                    );
+                }
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::shares::create_share,
+            commands::shares::list_shares,
+            commands::shares::set_share_status,
+            commands::shares::delete_share,
+            commands::shares::list_transfers,
+            commands::shares::clear_finished_transfers,
+            commands::network::get_network_addresses,
+            commands::network::run_diagnostics,
+            commands::network::get_settings,
+            commands::network::update_settings,
+            commands::server::get_server_status,
+            commands::server::start_server,
+            commands::server::stop_server,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

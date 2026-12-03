@@ -1,0 +1,199 @@
+use lan_download_station_lib::server::auth::PinAuthGuard;
+use lan_download_station_lib::server::routes::{build_router, HttpAppState};
+use lan_download_station_lib::shares::{CreateShareInput, ShareManager, ShareStatus};
+use lan_download_station_lib::storage::sqlite::AppSettings;
+use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+async fn spawn_test_server(
+    manager: Arc<ShareManager>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let state = HttpAppState {
+        manager,
+        auth_guard: Arc::new(PinAuthGuard::new()),
+        settings: Arc::new(RwLock::new(AppSettings::default())),
+    };
+    let router = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (addr, handle)
+}
+
+#[tokio::test]
+async fn test_full_download_range_security_and_stop() {
+    let dir = TempDir::new().unwrap();
+    let shared_dir = dir.path().join("shared");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    let file_path = shared_dir.join("中文 测试.txt");
+    let content = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    std::fs::write(&file_path, content).unwrap();
+
+    let secret_outside = dir.path().join("secret.txt");
+    std::fs::write(&secret_outside, b"TOP_SECRET").unwrap();
+
+    let manager = Arc::new(ShareManager::new(None).unwrap());
+    let summary = manager
+        .create_share(CreateShareInput {
+            paths: vec![shared_dir.to_string_lossy().to_string()],
+            display_name: Some("测试目录".into()),
+            is_public_listed: Some(false),
+            pin: None,
+            expires_in_seconds: None,
+            max_downloads: None,
+        })
+        .unwrap();
+
+    assert_eq!(summary.token.len(), 4);
+    assert!(summary
+        .token
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+
+    let (addr, handle) = spawn_test_server(manager.clone()).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{addr}/{}", summary.token);
+
+    // 1. Healthz
+    let health = client
+        .get(format!("http://{addr}/healthz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), 200);
+
+    // 2. Full download with Chinese + space filename
+    let res = client
+        .get(format!("{base}/f/%E4%B8%AD%E6%96%87%20%E6%B5%8B%E8%AF%95.txt?download=1"))
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    if status != 200 {
+        let body = res.text().await.unwrap();
+        panic!("expected 200, got {status}: {body}");
+    }
+    assert_eq!(res.bytes().await.unwrap().as_ref(), content);
+
+    // 3. Range 206 Partial Content
+    let range_res = client
+        .get(format!("{base}/f/%E4%B8%AD%E6%96%87%20%E6%B5%8B%E8%AF%95.txt"))
+        .header("Range", "bytes=10-19")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(range_res.status(), 206);
+    assert_eq!(range_res.bytes().await.unwrap().as_ref(), b"ABCDEFGHIJ");
+
+    // 4. Out-of-bounds Range -> 416
+    let bad_range = client
+        .get(format!("{base}/f/%E4%B8%AD%E6%96%87%20%E6%B5%8B%E8%AF%95.txt"))
+        .header("Range", "bytes=9999-10000")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_range.status(), 416);
+
+    // 5. Path traversal blocked (either router 404 after URL normalization or handler 403)
+    let trav = client
+        .get(format!("{base}/f/%2e%2e/secret.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert!(trav.status() == 403 || trav.status() == 404);
+
+    let trav_backslash = client
+        .get(format!("{base}/f/..%5csecret.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trav_backslash.status(), 403);
+
+    // 6. Streaming ZIP archive
+    let zip_res = client
+        .get(format!("{base}/archive"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(zip_res.status(), 200);
+    let zip_bytes = zip_res.bytes().await.unwrap();
+    assert!(zip_bytes.starts_with(b"PK"));
+
+    // 7. Stop share -> 403
+    manager
+        .set_share_status(&summary.id, ShareStatus::Stopped)
+        .unwrap();
+    let stopped = client
+        .get(format!("{base}/f/%E4%B8%AD%E6%96%87%20%E6%B5%8B%E8%AF%95.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 403);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_pin_auth_and_rate_limit() {
+    let dir = TempDir::new().unwrap();
+    let file_path = dir.path().join("hello.txt");
+    std::fs::write(&file_path, b"hello pin").unwrap();
+
+    let manager = Arc::new(ShareManager::new(None).unwrap());
+    let summary = manager
+        .create_share(CreateShareInput {
+            paths: vec![file_path.to_string_lossy().to_string()],
+            display_name: None,
+            is_public_listed: Some(false),
+            pin: Some("1234".into()),
+            expires_in_seconds: None,
+            max_downloads: None,
+        })
+        .unwrap();
+
+    let (addr, handle) = spawn_test_server(manager).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .cookie_store(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let base = format!("http://{addr}/{}", summary.token);
+
+    // Unauthorized file download
+    let unauth = client
+        .get(format!("{base}/f/hello.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // 5 wrong attempts -> 6th gets 429
+    for _ in 0..5 {
+        let wrong = client
+            .post(format!("{base}/auth"))
+            .form(&[("pin", "0000")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 401);
+    }
+    let locked = client
+        .post(format!("{base}/auth"))
+        .form(&[("pin", "1234")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(locked.status(), 429);
+
+    handle.abort();
+}
