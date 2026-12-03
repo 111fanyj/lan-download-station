@@ -1,14 +1,16 @@
+use crate::messages::MessageManager;
 use crate::server::archive::serve_archive;
-use crate::server::auth::PinAuthGuard;
+use crate::server::auth::{PinAuthGuard, MESSAGE_COOKIE_NAME, MESSAGE_LOCK_KEY};
 use crate::server::directory::{
-    list_directory_entries, render_directory_html, render_pin_page_html, render_portal_html,
-    render_single_file_html,
+    list_directory_entries, render_directory_html, render_messages_auth_html, render_messages_html,
+    render_pin_page_html, render_portal_html, render_single_file_html,
 };
 use crate::server::stream::serve_file;
 use crate::shares::{Share, ShareManager};
 use crate::storage::sqlite::AppSettings;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
@@ -19,6 +21,7 @@ use std::sync::{Arc, RwLock};
 #[derive(Clone)]
 pub struct HttpAppState {
     pub manager: Arc<ShareManager>,
+    pub message_manager: Arc<MessageManager>,
     pub auth_guard: Arc<PinAuthGuard>,
     pub settings: Arc<RwLock<AppSettings>>,
 }
@@ -38,6 +41,11 @@ pub struct PinForm {
     pub pin: String,
 }
 
+#[derive(Deserialize)]
+pub struct MessageAuthPayload {
+    pub code: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ShareStatDto {
@@ -51,6 +59,10 @@ pub fn build_router(state: HttpAppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/", get(portal_page))
+        .route("/messages", get(messages_page))
+        .route("/messages/auth", post(submit_message_auth))
+        .route("/messages/api/list", get(api_messages_list))
+        .route("/messages/events", get(messages_sse))
         .route("/{token}", get(share_index))
         .route("/{token}/", get(share_index))
         .route("/{token}/auth", post(submit_pin))
@@ -68,6 +80,115 @@ async fn healthz() -> &'static str {
 async fn portal_page(State(state): State<HttpAppState>) -> Html<String> {
     let public_shares = state.manager.list_public_shares();
     Html(render_portal_html(&public_shares))
+}
+
+fn is_msg_authorized(state: &HttpAppState, headers: &HeaderMap) -> bool {
+    let code = state
+        .settings
+        .read()
+        .expect("settings lock")
+        .message_code
+        .clone();
+    state.auth_guard.is_message_authorized(headers, &code)
+}
+
+async fn messages_page(
+    State(state): State<HttpAppState>,
+    headers: HeaderMap,
+) -> Html<String> {
+    if !is_msg_authorized(&state, &headers) {
+        return Html(render_messages_auth_html());
+    }
+    let messages = state.message_manager.list_messages();
+    Html(render_messages_html(&messages))
+}
+
+async fn submit_message_auth(
+    State(state): State<HttpAppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<MessageAuthPayload>,
+) -> Response {
+    let client_ip = addr.ip().to_string();
+    if state.auth_guard.is_locked(&client_ip, MESSAGE_LOCK_KEY) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "尝试次数过多，请 1 分钟后再试" })),
+        )
+            .into_response();
+    }
+
+    let expected_code = state
+        .settings
+        .read()
+        .expect("settings lock")
+        .message_code
+        .clone();
+
+    if payload.code.trim().to_ascii_lowercase() == expected_code {
+        state.auth_guard.record_success(&client_ip, MESSAGE_LOCK_KEY);
+        let cookie_val = state.auth_guard.expected_message_cookie_value(&expected_code);
+        let cookie = format!("{MESSAGE_COOKIE_NAME}={cookie_val}; Path=/; HttpOnly; SameSite=Lax");
+        let mut res = (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response();
+        if let Ok(val) = HeaderValue::from_str(&cookie) {
+            res.headers_mut().insert(header::SET_COOKIE, val);
+        }
+        res
+    } else {
+        state.auth_guard.record_failure(&client_ip, MESSAGE_LOCK_KEY);
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "访问码错误，请重试" })),
+        )
+            .into_response()
+    }
+}
+
+async fn api_messages_list(
+    State(state): State<HttpAppState>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_msg_authorized(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let messages = state.message_manager.list_messages();
+    Json(messages).into_response()
+}
+
+async fn messages_sse(
+    State(state): State<HttpAppState>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_msg_authorized(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let initial = state.message_manager.list_messages();
+    let initial_json = serde_json::to_string(&initial).unwrap_or_else(|_| "[]".to_string());
+    let rx = state.message_manager.subscribe();
+    let mgr = Arc::clone(&state.message_manager);
+
+    let stream = futures::stream::unfold(
+        (Some(initial_json), rx, mgr),
+        |(first, mut rx, mgr)| async move {
+            if let Some(json) = first {
+                let ev = Event::default().event("messages").data(json);
+                return Some((Ok::<Event, std::convert::Infallible>(ev), (None, rx, mgr)));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let list = mgr.list_messages();
+                        let json =
+                            serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+                        let ev = Event::default().event("messages").data(json);
+                        return Some((Ok(ev), (None, rx, mgr)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
 
 fn resolve_active_share(state: &HttpAppState, token: &str) -> Result<Share, Response> {

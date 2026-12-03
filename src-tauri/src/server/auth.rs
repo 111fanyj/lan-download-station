@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 const MAX_PIN_ATTEMPTS: u32 = 5;
 const LOCKOUT_DURATION: Duration = Duration::from_secs(60);
+pub const MESSAGE_COOKIE_NAME: &str = "lds_msg_auth";
+pub const MESSAGE_LOCK_KEY: &str = "__messages__";
 
 struct AttemptRecord {
     failures: u32,
@@ -62,6 +64,25 @@ impl PinAuthGuard {
 
     pub fn cookie_name(share_id: &str) -> String {
         format!("lds_pin_{}", &share_id[..share_id.len().min(8)])
+    }
+
+    pub fn expected_message_cookie_value(&self, message_code: &str) -> String {
+        ShareManager::hash_value(&format!("{}:msg:{}", self.server_secret, message_code))
+    }
+
+    pub fn is_message_authorized(&self, headers: &HeaderMap, message_code: &str) -> bool {
+        let expected = self.expected_message_cookie_value(message_code);
+        let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) else {
+            return false;
+        };
+        for part in cookie_hdr.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k.trim() == MESSAGE_COOKIE_NAME && v.trim() == expected {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn is_authorized(&self, headers: &HeaderMap, share: &Share) -> bool {

@@ -1,4 +1,5 @@
 use crate::error::AppResult;
+use crate::messages::MessageItem;
 use crate::shares::manager::{is_system_junk_file, sanitize_relative_path};
 use crate::shares::{Share, ShareManager};
 use chrono::{Local, TimeZone};
@@ -261,7 +262,53 @@ body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", "Microso
   .items.is-list .item-time { display: none; }
   .items.is-list .item-size { width: auto; }
 }
+
+.page-shell { width: 100%; }
+.page-shell.is-split { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; align-items: stretch; height: 100vh; padding: 12px 16px; }
+.page-shell.is-split .wrap { max-width: none !important; margin: 0 !important; padding: 0 !important; min-width: 0; min-height: 0; overflow-y: auto; }
+.split-msg-pane { display: none; flex-direction: column; min-width: 0; min-height: 0; padding: 0; overflow: hidden; }
+.page-shell.is-split .split-msg-pane { display: flex; }
+.split-msg-pane iframe { width: 100%; height: 100%; border: 0; flex: 1; background: var(--bg); }
+@media (max-width: 768px) {
+  .page-shell.is-split { grid-template-columns: 1fr; height: auto; padding: 10px; }
+  .page-shell.is-split .split-msg-pane { height: 60vh; }
+}
 "#;
+
+const SPLIT_MSG_CHECKBOX: &str = r#"<label class="btn js-split-label" style="gap:5px;"><input type="checkbox" class="js-msg-split" style="margin:0;"> 消息流 (2:1)</label>"#;
+
+const SPLIT_MSG_PANE_AND_SCRIPT: &str = r#"<div class="card split-msg-pane"><iframe id="msg-split-frame" title="消息流"></iframe></div></div>
+<script>
+(function(){
+  var shell = document.getElementById('page-shell');
+  var frame = document.getElementById('msg-split-frame');
+  var box = document.querySelector('.js-msg-split');
+  var lbl = document.querySelector('.js-split-label');
+  if (window.self !== window.top) {
+    if (lbl) lbl.style.display = 'none';
+    return;
+  }
+  function applyMsgSplit(on) {
+    if (!shell) return;
+    if (on) {
+      shell.classList.add('is-split');
+      if (frame && !frame.getAttribute('src')) {
+        frame.setAttribute('src', '/messages?embed=1');
+      }
+    } else {
+      shell.classList.remove('is-split');
+    }
+    if (box) box.checked = !!on;
+    try { localStorage.setItem('lds_file_msg_split', on ? '1' : '0'); } catch(e) {}
+  }
+  try {
+    if (localStorage.getItem('lds_file_msg_split') === '1') applyMsgSplit(true);
+  } catch(e) {}
+  if (box) {
+    box.addEventListener('change', function(){ applyMsgSplit(box.checked); });
+  }
+})();
+</script>"#;
 
 pub fn render_portal_html(public_shares: &[Share]) -> String {
     let mut rows = String::new();
@@ -279,7 +326,320 @@ pub fn render_portal_html(public_shares: &[Share]) -> String {
     }
 
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>LAN Download Station</title><style>{COMMON_CSS}</style></head><body><div class=\"wrap\"><div class=\"card\"><div class=\"header\"><h1 class=\"title\">LAN Download Station</h1><span class=\"muted\">局域网高速文件分发</span></div><div class=\"list\">{rows}</div></div></div></body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>LAN Download Station</title><style>{COMMON_CSS}</style></head><body><div class=\"page-shell\" id=\"page-shell\"><div class=\"wrap\"><div class=\"card\"><div class=\"header\"><div><h1 class=\"title\">LAN Download Station</h1><span class=\"muted\">局域网高速文件分发</span></div><div style=\"display:flex;gap:8px;flex-wrap:wrap;align-items:center;\">{SPLIT_MSG_CHECKBOX}<a class=\"btn btn-primary\" href=\"/messages\">消息流</a></div></div><div class=\"list\">{rows}</div></div></div>{SPLIT_MSG_PANE_AND_SCRIPT}</body></html>"
+    )
+}
+
+pub fn render_messages_auth_html() -> String {
+    format!(
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>消息流验证 - LAN Download Station</title><style>{COMMON_CSS}</style></head><body>
+<div class="wrap" style="max-width:380px;margin-top:36px;">
+  <div class="card">
+    <h1 class="title" style="margin-bottom:6px;">消息流访问验证</h1>
+    <p class="muted" style="margin-top:0;">请输入 4 位小写字母或数字访问码</p>
+    <form id="auth-form" style="display:flex;flex-direction:column;gap:10px;">
+      <input class="search" id="code-input" type="text" maxlength="4" minlength="4" pattern="[a-z0-9]{{4}}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="输入 4 位访问码" required autofocus style="letter-spacing:2px;font-family:ui-monospace,monospace;">
+      <button class="btn btn-primary" type="submit" id="auth-submit">验证并打开</button>
+    </form>
+    <p id="auth-err" style="color:#ef4444;font-size:13px;margin:8px 0 0;display:none;"></p>
+    <div id="back-wrap" style="margin-top:12px;"><a class="btn" href="/">返回文件分享</a></div>
+  </div>
+</div>
+<script>
+(function() {{
+  if (window.self !== window.top) {{
+    var bw = document.getElementById('back-wrap');
+    if (bw) bw.style.display = 'none';
+  }}
+  var input = document.getElementById('code-input');
+  var form = document.getElementById('auth-form');
+  var errEl = document.getElementById('auth-err');
+  if (input) {{
+    input.addEventListener('input', function() {{
+      input.value = input.value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 4);
+    }});
+  }}
+  if (form) {{
+    form.addEventListener('submit', function(e) {{
+      e.preventDefault();
+      var code = input ? input.value.trim().toLowerCase() : '';
+      if (errEl) errEl.style.display = 'none';
+      fetch('/messages/auth', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ code: code }})
+      }})
+      .then(function(r) {{
+        if (r.ok) {{
+          window.location.reload();
+          return null;
+        }}
+        return r.json().catch(function() {{ return {{ error: '验证失败' }}; }});
+      }})
+      .then(function(data) {{
+        if (data && data.error && errEl) {{
+          errEl.textContent = data.error;
+          errEl.style.display = 'block';
+        }}
+      }})
+      .catch(function() {{
+        if (errEl) {{
+          errEl.textContent = '网络请求失败';
+          errEl.style.display = 'block';
+        }}
+      }});
+    }});
+  }}
+}})();
+</script></body></html>"#
+    )
+}
+
+pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
+    let raw_json = serde_json::to_string(initial_messages).unwrap_or_else(|_| "[]".to_string());
+    let safe_json = raw_json
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026");
+
+    format!(
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>消息流 - LAN Download Station</title><style>{COMMON_CSS}
+.msg-wrap {{ max-width: 820px; margin: 0 auto; }}
+.msg-wrap.is-split {{ max-width: none; width: 100%; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; align-items: stretch; height: 100vh; padding: 12px 16px; }}
+.split-files {{ display: none; flex-direction: column; min-width: 0; min-height: 0; padding: 0; overflow: hidden; }}
+.msg-wrap.is-split .split-files {{ display: flex; }}
+.split-files iframe {{ width: 100%; height: 100%; border: 0; flex: 1; background: var(--bg); }}
+.msg-wrap.is-split .msg-pane {{ display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }}
+.msg-wrap.is-split .msg-list {{ flex: 1; overflow-y: auto; padding-right: 2px; }}
+.msg-wrap.is-split .link-files {{ display: none; }}
+@media (max-width: 768px) {{
+  .msg-wrap.is-split {{ grid-template-columns: 1fr; height: auto; padding: 10px; }}
+  .msg-wrap.is-split .split-files {{ height: 60vh; }}
+  .msg-wrap.is-split .msg-pane {{ overflow: visible; }}
+  .msg-wrap.is-split .msg-list {{ overflow-y: visible; }}
+}}
+.msg-status {{ display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); font-size: 12px; color: var(--muted); }}
+.msg-dot {{ width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }}
+.msg-dot.live {{ background: #10b981; }}
+.msg-dot.warn {{ background: #f59e0b; }}
+.msg-list {{ display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }}
+.msg-card {{ border: 1px solid var(--border); border-radius: 10px; background: var(--sub); padding: 12px; display: flex; flex-direction: column; gap: 8px; }}
+.msg-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
+.msg-time {{ font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }}
+.msg-body {{ margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }}
+.msg-empty {{ padding: 28px 12px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--border); border-radius: 10px; }}
+</style></head><body>
+<div class="wrap msg-wrap" id="msg-wrap">
+  <div class="card split-files" id="split-files">
+    <iframe id="files-frame" title="文件分享"></iframe>
+  </div>
+  <div class="card msg-pane">
+    <div class="header">
+      <div>
+        <h1 class="title">消息流</h1>
+        <div class="muted">桌面端粘贴发送的文本将实时同步到此处</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <span class="msg-status"><span class="msg-dot" id="sync-dot"></span><span id="sync-text">连接中...</span></span>
+        <label class="btn" style="gap:5px;">
+          <input type="checkbox" id="toggle-split" style="margin:0;">
+          同屏显示 (2:1)
+        </label>
+        <button class="btn btn-primary" id="btn-copy-latest" type="button" style="display:none;">复制最新</button>
+        <a class="btn link-files" href="/">文件分享</a>
+      </div>
+    </div>
+    <div class="msg-list" id="msg-list"></div>
+  </div>
+</div>
+<script>
+(function() {{
+  var messages = {safe_json};
+  var wrapEl = document.getElementById('msg-wrap');
+  var splitToggle = document.getElementById('toggle-split');
+  var filesFrame = document.getElementById('files-frame');
+  var listEl = document.getElementById('msg-list');
+  var dotEl = document.getElementById('sync-dot');
+  var statusEl = document.getElementById('sync-text');
+  var copyLatestBtn = document.getElementById('btn-copy-latest');
+
+  if (window.self !== window.top) {{
+    if (splitToggle && splitToggle.parentElement) splitToggle.parentElement.style.display = 'none';
+    var lf = document.querySelector('.link-files');
+    if (lf) lf.style.display = 'none';
+  }}
+
+  function applySplit(enabled) {{
+    if (!wrapEl) return;
+    if (enabled) {{
+      wrapEl.classList.add('is-split');
+      if (filesFrame && !filesFrame.getAttribute('src')) {{
+        filesFrame.setAttribute('src', '/');
+      }}
+    }} else {{
+      wrapEl.classList.remove('is-split');
+    }}
+    if (splitToggle) splitToggle.checked = !!enabled;
+    try {{ localStorage.setItem('lds_msg_split', enabled ? '1' : '0'); }} catch (e) {{}}
+  }}
+  try {{
+    if (localStorage.getItem('lds_msg_split') === '1') applySplit(true);
+  }} catch (e) {{}}
+  if (splitToggle) {{
+    splitToggle.addEventListener('change', function() {{
+      applySplit(splitToggle.checked);
+    }});
+  }}
+
+  function setStatus(state, text) {{
+    if (dotEl) {{
+      dotEl.className = 'msg-dot' + (state ? ' ' + state : '');
+    }}
+    if (statusEl) statusEl.textContent = text;
+  }}
+
+  function formatTs(ms) {{
+    if (!ms) return '-';
+    var d = new Date(ms);
+    var p = function(n) {{ return n < 10 ? '0' + n : '' + n; }};
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }}
+
+  function fallbackCopy(text, onOk) {{
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try {{
+      if (document.execCommand('copy')) onOk();
+    }} catch (e) {{}}
+    document.body.removeChild(ta);
+  }}
+
+  function copyText(text, btn) {{
+    var onOk = function() {{
+      if (!btn) return;
+      var orig = btn.getAttribute('data-orig') || btn.textContent;
+      btn.setAttribute('data-orig', orig);
+      btn.textContent = '已复制';
+      btn.classList.add('btn-primary');
+      setTimeout(function() {{
+        btn.textContent = orig;
+        if (btn !== copyLatestBtn) btn.classList.remove('btn-primary');
+      }}, 1500);
+    }};
+    if (navigator.clipboard && window.isSecureContext) {{
+      navigator.clipboard.writeText(text).then(onOk).catch(function() {{
+        fallbackCopy(text, onOk);
+      }});
+    }} else {{
+      fallbackCopy(text, onOk);
+    }}
+  }}
+
+  function render() {{
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (copyLatestBtn) {{
+      copyLatestBtn.style.display = messages.length > 0 ? '' : 'none';
+    }}
+    if (!messages.length) {{
+      var empty = document.createElement('div');
+      empty.className = 'msg-empty';
+      empty.textContent = '暂无消息，请在桌面客户端粘贴并发送文本。';
+      listEl.appendChild(empty);
+      return;
+    }}
+    messages.forEach(function(item, idx) {{
+      var card = document.createElement('div');
+      card.className = 'msg-card';
+
+      var head = document.createElement('div');
+      head.className = 'msg-head';
+
+      var timeSpan = document.createElement('span');
+      timeSpan.className = 'msg-time';
+      timeSpan.textContent = (idx === 0 ? '最新 · ' : '') + formatTs(item.createdAt);
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.textContent = '一键复制';
+      btn.addEventListener('click', function() {{
+        copyText(item.content, btn);
+      }});
+
+      head.appendChild(timeSpan);
+      head.appendChild(btn);
+
+      var body = document.createElement('pre');
+      body.className = 'msg-body';
+      body.textContent = item.content;
+
+      card.appendChild(head);
+      card.appendChild(body);
+      listEl.appendChild(card);
+    }});
+  }}
+
+  if (copyLatestBtn) {{
+    copyLatestBtn.addEventListener('click', function() {{
+      if (messages.length > 0) {{
+        copyText(messages[0].content, copyLatestBtn);
+      }}
+    }});
+  }}
+
+  function fetchLatest() {{
+    fetch('/messages/api/list', {{ cache: 'no-store' }})
+      .then(function(r) {{ return r.ok ? r.json() : null; }})
+      .then(function(data) {{
+        if (Array.isArray(data)) {{
+          messages = data;
+          render();
+        }}
+      }})
+      .catch(function() {{}});
+  }}
+
+  render();
+
+  var es = null;
+  function connectSse() {{
+    if (!window.EventSource) {{
+      setStatus('warn', '定时同步中');
+      setInterval(fetchLatest, 2000);
+      return;
+    }}
+    es = new EventSource('/messages/events');
+    es.onopen = function() {{
+      setStatus('live', '实时同步中');
+    }};
+    es.addEventListener('messages', function(ev) {{
+      try {{
+        var next = JSON.parse(ev.data);
+        if (Array.isArray(next)) {{
+          messages = next;
+          render();
+        }}
+      }} catch (e) {{}}
+    }});
+    es.onerror = function() {{
+      setStatus('warn', '重连中...');
+    }};
+  }}
+
+  connectSse();
+  document.addEventListener('visibilitychange', function() {{
+    if (!document.hidden) fetchLatest();
+  }});
+}})();
+</script></body></html>"#
     )
 }
 
@@ -321,7 +681,7 @@ pub fn render_single_file_html(share: &Share) -> String {
     };
 
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{name}</title><style>{COMMON_CSS}</style></head><body><div class=\"wrap\" style=\"max-width:680px;margin-top:24px;\"><div class=\"card\"><div class=\"header\"><div><h1 class=\"title\">{name}</h1><div class=\"muted\">大小：{size_str} · 支持断点续传</div></div><a class=\"btn btn-primary\" href=\"{dl_url}\">立即下载</a></div>{preview_block}</div></div></body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{name}</title><style>{COMMON_CSS}</style></head><body><div class=\"page-shell\" id=\"page-shell\"><div class=\"wrap\" style=\"max-width:680px;margin-top:24px;\"><div class=\"card\"><div class=\"header\"><div><h1 class=\"title\">{name}</h1><div class=\"muted\">大小：{size_str} · 支持断点续传</div></div><div style=\"display:flex;gap:6px;flex-wrap:wrap;align-items:center;\">{SPLIT_MSG_CHECKBOX}<a class=\"btn btn-primary\" href=\"{dl_url}\">立即下载</a></div></div>{preview_block}</div></div>{SPLIT_MSG_PANE_AND_SCRIPT}</body></html>"
     )
 }
 
@@ -390,10 +750,11 @@ pub fn render_directory_html(
 
     format!(
         r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{COMMON_CSS}</style></head><body>
-<div class="wrap"><div class="card">
+<div class="page-shell" id="page-shell"><div class="wrap"><div class="card">
   <div class="header">
     <div><h1 class="title">{title}</h1><div class="muted">共 {} 项 · 支持断点续传</div></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      {SPLIT_MSG_CHECKBOX}
       <button class="btn" id="btn-zip-sel" type="button" style="display:none;">打包所选</button>
       <a class="btn btn-primary" href="{archive_all_url}">打包全部 (.zip)</a>
     </div>
@@ -514,7 +875,7 @@ pub fn render_directory_html(
     }});
   }}
 }})();
-</script></body></html>"#,
+</script>{SPLIT_MSG_PANE_AND_SCRIPT}</body></html>"#,
         entries.len()
     )
 }

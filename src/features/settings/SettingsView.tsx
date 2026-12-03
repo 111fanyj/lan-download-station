@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { useAppStore } from "../../lib/store";
 import styles from "../../app/App.module.css";
@@ -5,8 +6,14 @@ import styles from "../../app/App.module.css";
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const regenerateMessageCode = useAppStore((s) => s.regenerateMessageCode);
   const addresses = useAppStore((s) => s.addresses);
   const refreshAddresses = useAppStore((s) => s.refreshAddresses);
+  const [codeDraft, setCodeDraft] = useState(settings.messageCode);
+
+  useEffect(() => {
+    setCodeDraft(settings.messageCode);
+  }, [settings.messageCode]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -68,6 +75,47 @@ export function SettingsView() {
               <option value="dark">深色模式</option>
             </select>
           </label>
+
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>消息流统一访问码（4 位小写字母/数字）</span>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input
+                className={styles.input}
+                style={{
+                  width: 92,
+                  textAlign: "center",
+                  letterSpacing: 2,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  fontWeight: 600,
+                }}
+                maxLength={4}
+                value={codeDraft}
+                onChange={(e) =>
+                  setCodeDraft(
+                    e.target.value.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 4)
+                  )
+                }
+              />
+              {codeDraft !== settings.messageCode && (
+                <button
+                  className={styles.btnPrimary}
+                  disabled={codeDraft.length !== 4}
+                  onClick={() =>
+                    void updateSettings({ ...settings, messageCode: codeDraft })
+                  }
+                >
+                  保存
+                </button>
+              )}
+              <button
+                className={styles.btn}
+                onClick={() => void regenerateMessageCode()}
+              >
+                <RefreshCw size={14} />
+                自动生成
+              </button>
+            </div>
+          </div>
         </div>
 
         <div

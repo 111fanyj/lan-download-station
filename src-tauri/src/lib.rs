@@ -2,12 +2,14 @@ pub mod app_state;
 pub mod commands;
 pub mod diagnostics;
 pub mod error;
+pub mod messages;
 pub mod network;
 pub mod server;
 pub mod shares;
 pub mod storage;
 
 use crate::app_state::AppState;
+use crate::messages::MessageManager;
 use crate::server::HttpServerController;
 use crate::shares::{ShareManager, ShareSummaryDto, TransferSessionDto};
 use crate::storage::sqlite::SqliteStore;
@@ -49,11 +51,14 @@ pub fn run() {
             ));
             let share_manager =
                 Arc::new(ShareManager::new(Some(store.clone())).expect("failed to init shares"));
+            let message_manager =
+                Arc::new(MessageManager::new(Some(store.clone())).expect("failed to init messages"));
             let http_server = Arc::new(HttpServerController::new());
 
             let state = AppState {
                 store,
                 share_manager: share_manager.clone(),
+                message_manager: message_manager.clone(),
                 http_server: http_server.clone(),
                 settings: settings.clone(),
             };
@@ -62,10 +67,11 @@ pub fn run() {
             // Auto-start HTTP server on launch so QR codes & links work immediately
             let preferred_port = settings.read().expect("settings lock").preferred_port;
             let mgr_start = share_manager.clone();
+            let msg_start = message_manager.clone();
             let set_start = settings.clone();
             let srv_start = http_server.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = srv_start.start(preferred_port, mgr_start, set_start).await;
+                let _ = srv_start.start(preferred_port, mgr_start, msg_start, set_start).await;
             });
 
             // Push aggregated telemetry every 500ms to avoid IPC storm
@@ -100,9 +106,14 @@ pub fn run() {
             commands::network::run_diagnostics,
             commands::network::get_settings,
             commands::network::update_settings,
+            commands::network::regenerate_message_code,
             commands::server::get_server_status,
             commands::server::start_server,
             commands::server::stop_server,
+            commands::messages::list_messages,
+            commands::messages::push_message,
+            commands::messages::delete_message,
+            commands::messages::clear_messages,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -63,6 +63,7 @@ export interface AppSettings {
   keepAwakeOnTransfer: boolean;
   selectedIp: string | null;
   theme: "system" | "light" | "dark";
+  messageCode: string;
 }
 
 export interface DiagnosticItem {
@@ -81,6 +82,12 @@ export interface CreateShareInput {
   maxDownloads?: number;
 }
 
+export interface MessageItem {
+  id: string;
+  content: string;
+  createdAt: number;
+}
+
 export const api = {
   createShare: (input: CreateShareInput) =>
     invoke<ShareSummaryDto>("create_share", { input }),
@@ -96,9 +103,16 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   updateSettings: (settings: AppSettings) =>
     invoke<AppSettings>("update_settings", { settings }),
+  regenerateMessageCode: () =>
+    invoke<AppSettings>("regenerate_message_code"),
   getServerStatus: () => invoke<ServerStatusDto>("get_server_status"),
   startServer: () => invoke<ServerStatusDto>("start_server"),
   stopServer: () => invoke<ServerStatusDto>("stop_server"),
+  listMessages: () => invoke<MessageItem[]>("list_messages"),
+  pushMessage: (content: string) =>
+    invoke<MessageItem>("push_message", { content }),
+  deleteMessage: (id: string) => invoke<void>("delete_message", { id }),
+  clearMessages: () => invoke<void>("clear_messages"),
 };
 
 export function formatBytes(bytes: number | null | undefined): string {

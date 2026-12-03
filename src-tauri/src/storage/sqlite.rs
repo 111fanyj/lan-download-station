@@ -1,9 +1,29 @@
 use crate::error::AppResult;
+use crate::messages::MessageItem;
 use crate::shares::{Share, SharePermission, ShareRoot, ShareStatus};
+use rand::Rng;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
+
+pub fn generate_message_code() -> String {
+    const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = rand::thread_rng();
+    (0..4)
+        .map(|_| {
+            let idx = rng.gen_range(0..CHARSET.len());
+            CHARSET[idx] as char
+        })
+        .collect()
+}
+
+pub fn is_valid_message_code(code: &str) -> bool {
+    code.len() == 4
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +34,8 @@ pub struct AppSettings {
     pub keep_awake_on_transfer: bool,
     pub selected_ip: Option<String>,
     pub theme: String,
+    #[serde(default = "generate_message_code")]
+    pub message_code: String,
 }
 
 impl Default for AppSettings {
@@ -25,6 +47,7 @@ impl Default for AppSettings {
             keep_awake_on_transfer: true,
             selected_ip: None,
             theme: "system".to_string(),
+            message_code: generate_message_code(),
         }
     }
 }
@@ -67,6 +90,12 @@ impl SqliteStore {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
             ",
         )?;
         Ok(Self {
@@ -75,16 +104,32 @@ impl SqliteStore {
     }
 
     pub fn load_settings(&self) -> AppResult<AppSettings> {
-        let conn = self.conn.lock().expect("sqlite lock poisoned");
-        let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = 'app_settings'")?;
-        let mut rows = stmt.query([])?;
-        if let Some(row) = rows.next()? {
-            let json: String = row.get(0)?;
-            if let Ok(parsed) = serde_json::from_str::<AppSettings>(&json) {
-                return Ok(parsed);
+        let mut loaded = {
+            let conn = self.conn.lock().expect("sqlite lock poisoned");
+            let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = 'app_settings'")?;
+            let mut rows = stmt.query([])?;
+            if let Some(row) = rows.next()? {
+                let json: String = row.get(0)?;
+                serde_json::from_str::<AppSettings>(&json).ok()
+            } else {
+                None
             }
+        };
+
+        if let Some(ref mut parsed) = loaded {
+            let normalized = parsed.message_code.trim().to_ascii_lowercase();
+            if is_valid_message_code(&normalized) {
+                parsed.message_code = normalized;
+                return Ok(parsed.clone());
+            }
+            parsed.message_code = generate_message_code();
+            let _ = self.save_settings(parsed);
+            return Ok(parsed.clone());
         }
-        Ok(AppSettings::default())
+
+        let def = AppSettings::default();
+        let _ = self.save_settings(&def);
+        Ok(def)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
@@ -201,6 +246,46 @@ impl SqliteStore {
     pub fn delete_share(&self, id: &str) -> AppResult<()> {
         let conn = self.conn.lock().expect("sqlite lock poisoned");
         conn.execute("DELETE FROM shares WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn insert_message(&self, msg: &MessageItem) -> AppResult<()> {
+        let conn = self.conn.lock().expect("sqlite lock poisoned");
+        conn.execute(
+            "INSERT INTO messages (id, content, created_at) VALUES (?1, ?2, ?3)",
+            params![msg.id, msg.content, msg.created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_messages(&self) -> AppResult<Vec<MessageItem>> {
+        let conn = self.conn.lock().expect("sqlite lock poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, content, created_at FROM messages ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(MessageItem {
+                id: row.get(0)?,
+                content: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item?);
+        }
+        Ok(list)
+    }
+
+    pub fn delete_message(&self, id: &str) -> AppResult<()> {
+        let conn = self.conn.lock().expect("sqlite lock poisoned");
+        conn.execute("DELETE FROM messages WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn clear_messages(&self) -> AppResult<()> {
+        let conn = self.conn.lock().expect("sqlite lock poisoned");
+        conn.execute("DELETE FROM messages", [])?;
         Ok(())
     }
 }

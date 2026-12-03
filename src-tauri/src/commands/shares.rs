@@ -25,6 +25,7 @@ pub async fn create_share(
             .start(
                 port,
                 state.share_manager.clone(),
+                state.message_manager.clone(),
                 state.settings.clone(),
             )
             .await;

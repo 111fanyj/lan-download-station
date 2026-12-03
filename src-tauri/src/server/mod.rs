@@ -6,6 +6,7 @@ pub mod routes;
 pub mod stream;
 
 use crate::error::{AppError, AppResult};
+use crate::messages::MessageManager;
 use crate::server::auth::PinAuthGuard;
 use crate::server::routes::{build_router, HttpAppState};
 use crate::shares::ShareManager;
@@ -57,6 +58,7 @@ impl HttpServerController {
         &self,
         preferred_port: u16,
         manager: Arc<ShareManager>,
+        message_manager: Arc<MessageManager>,
         settings: Arc<RwLock<AppSettings>>,
     ) -> AppResult<ServerStatusDto> {
         let mut guard = self.inner.lock().await;
@@ -71,6 +73,7 @@ impl HttpServerController {
         let (listener, bound_port) = bind_available_port(preferred_port).await?;
         let app_state = HttpAppState {
             manager,
+            message_manager,
             auth_guard: Arc::new(PinAuthGuard::new()),
             settings,
         };

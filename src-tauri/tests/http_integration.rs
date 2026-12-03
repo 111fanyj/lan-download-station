@@ -1,3 +1,4 @@
+use lan_download_station_lib::messages::{MessageItem, MessageManager};
 use lan_download_station_lib::server::auth::PinAuthGuard;
 use lan_download_station_lib::server::routes::{build_router, HttpAppState};
 use lan_download_station_lib::shares::{CreateShareInput, ShareManager, ShareStatus};
@@ -10,10 +11,22 @@ use tokio::net::TcpListener;
 async fn spawn_test_server(
     manager: Arc<ShareManager>,
 ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let message_manager = Arc::new(MessageManager::new(None).unwrap());
+    let (addr, handle, _) = spawn_test_server_with_messages(manager, message_manager).await;
+    (addr, handle)
+}
+
+async fn spawn_test_server_with_messages(
+    manager: Arc<ShareManager>,
+    message_manager: Arc<MessageManager>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>, String) {
+    let settings = AppSettings::default();
+    let code = settings.message_code.clone();
     let state = HttpAppState {
         manager,
+        message_manager,
         auth_guard: Arc::new(PinAuthGuard::new()),
-        settings: Arc::new(RwLock::new(AppSettings::default())),
+        settings: Arc::new(RwLock::new(settings)),
     };
     let router = build_router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -26,7 +39,7 @@ async fn spawn_test_server(
         .await
         .unwrap();
     });
-    (addr, handle)
+    (addr, handle, code)
 }
 
 #[tokio::test]
@@ -194,6 +207,161 @@ async fn test_pin_auth_and_rate_limit() {
         .await
         .unwrap();
     assert_eq!(locked.status(), 429);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_message_stream_sync_and_sse() {
+    let dir = TempDir::new().unwrap();
+    let file_path = dir.path().join("demo.txt");
+    std::fs::write(&file_path, b"demo").unwrap();
+
+    let manager = Arc::new(ShareManager::new(None).unwrap());
+    let file_share = manager
+        .create_share(CreateShareInput {
+            paths: vec![file_path.to_string_lossy().to_string()],
+            display_name: Some("单文件".into()),
+            is_public_listed: Some(true),
+            pin: None,
+            expires_in_seconds: None,
+            max_downloads: None,
+        })
+        .unwrap();
+
+    let message_manager = Arc::new(MessageManager::new(None).unwrap());
+    let (addr, handle, code) =
+        spawn_test_server_with_messages(manager, message_manager.clone()).await;
+
+    assert_eq!(code.len(), 4);
+    assert!(code
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .cookie_store(true)
+        .build()
+        .unwrap();
+
+    // 0. All file HTML pages include the 2:1 message split toggle
+    for url in [
+        format!("http://{addr}/"),
+        format!("http://{addr}/{}", file_share.token),
+    ] {
+        let page = client.get(&url).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains("js-msg-split"), "missing split toggle in {url}");
+        assert!(
+            page.contains("minmax(0, 2fr) minmax(0, 1fr)"),
+            "missing 2:1 grid in {url}"
+        );
+    }
+
+    // Push a message with characters that require script-tag escaping
+    let pushed = message_manager
+        .push_message("hello </script> world & copy".to_string())
+        .unwrap();
+
+    // 1. Unauthorized requests to /messages and API/SSE
+    let auth_gate_html = client
+        .get(format!("http://{addr}/messages"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(auth_gate_html.contains("消息流访问验证"));
+
+    let unauth_api = client
+        .get(format!("http://{addr}/messages/api/list"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_api.status(), 401);
+
+    // 2. Wrong 4-char code -> 401
+    let wrong_code = if code == "0000" { "1111" } else { "0000" };
+    let bad_auth = client
+        .post(format!("http://{addr}/messages/auth"))
+        .header("Content-Type", "application/json")
+        .body(format!(r#"{{"code":"{wrong_code}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_auth.status(), 401);
+
+    // 3. Valid 4-char code -> 200 and sets cookie
+    let ok_auth = client
+        .post(format!("http://{addr}/messages/auth"))
+        .header("Content-Type", "application/json")
+        .body(format!(r#"{{"code":"{code}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_auth.status(), 200);
+
+    // 4. HTML page renders and includes escaped initial JSON + copy helper
+    let html_res = client
+        .get(format!("http://{addr}/messages"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(html_res.status(), 200);
+    let html = html_res.text().await.unwrap();
+    assert!(html.contains("消息流"));
+    assert!(html.contains("一键复制"));
+    assert!(html.contains("toggle-split"));
+    assert!(html.contains("minmax(0, 2fr) minmax(0, 1fr)"));
+    assert!(html.contains("\\u003c/script\\u003e"));
+
+    // 5. JSON API returns latest messages
+    let list_res = client
+        .get(format!("http://{addr}/messages/api/list"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_res.status(), 200);
+    let list_body = list_res.text().await.unwrap();
+    let items: Vec<MessageItem> = serde_json::from_str(&list_body).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, pushed.id);
+    assert_eq!(items[0].content, "hello </script> world & copy");
+
+    // 6. SSE endpoint streams initial snapshot and live updates
+    let mut sse_res = client
+        .get(format!("http://{addr}/messages/events"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_res.status(), 200);
+    let first_chunk = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sse_res.chunk(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let first_text = String::from_utf8_lossy(&first_chunk);
+    assert!(first_text.contains("event: messages"));
+    assert!(first_text.contains(&pushed.id));
+
+    // Push second message and verify SSE pushes it immediately
+    let second = message_manager
+        .push_message("second synced text".to_string())
+        .unwrap();
+    let second_chunk = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sse_res.chunk(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let second_text = String::from_utf8_lossy(&second_chunk);
+    assert!(second_text.contains(&second.id));
+    assert!(second_text.contains("second synced text"));
 
     handle.abort();
 }

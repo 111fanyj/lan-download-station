@@ -19,6 +19,7 @@ pub async fn start_server(state: State<'_, AppState>) -> Result<ServerStatusDto,
         .start(
             port,
             state.share_manager.clone(),
+            state.message_manager.clone(),
             state.settings.clone(),
         )
         .await

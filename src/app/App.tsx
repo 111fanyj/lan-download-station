@@ -5,6 +5,7 @@ import {
   Activity,
   FolderKanban,
   Home,
+  MessageSquareText,
   Power,
   Settings,
   Stethoscope,
@@ -14,6 +15,7 @@ import { formatSpeed, ShareSummaryDto, TransferSessionDto } from "../lib/tauri";
 import { DashboardView } from "../features/dashboard/DashboardView";
 import { SharesView } from "../features/shares/SharesView";
 import { TransfersView } from "../features/transfers/TransfersView";
+import { MessagesView } from "../features/messages/MessagesView";
 import { SettingsView } from "../features/settings/SettingsView";
 import { QrModal } from "../components/QrModal";
 import { DiagnosticsModal } from "../components/DiagnosticsModal";
@@ -31,6 +33,7 @@ export function App() {
   const server = useAppStore((s) => s.server);
   const shares = useAppStore((s) => s.shares);
   const transfers = useAppStore((s) => s.transfers);
+  const messages = useAppStore((s) => s.messages);
   const totalSpeedBps = useAppStore((s) => s.totalSpeedBps);
   const settings = useAppStore((s) => s.settings);
   const qrShare = useAppStore((s) => s.qrShare);
@@ -129,6 +132,16 @@ export function App() {
               )}
             </button>
             <button
+              className={`${styles.navBtn} ${tab === "messages" ? styles.navBtnActive : ""}`}
+              onClick={() => setTab("messages")}
+            >
+              <MessageSquareText size={18} />
+              <span className={styles.navLabel}>消息流</span>
+              {messages.length > 0 && (
+                <span className={styles.navBadge}>{messages.length}</span>
+              )}
+            </button>
+            <button
               className={`${styles.navBtn} ${tab === "settings" ? styles.navBtnActive : ""}`}
               onClick={() => setTab("settings")}
             >
@@ -190,6 +203,7 @@ export function App() {
           )}
           {tab === "shares" && <SharesView />}
           {tab === "transfers" && <TransfersView />}
+          {tab === "messages" && <MessagesView />}
           {tab === "settings" && <SettingsView />}
         </main>
       </div>

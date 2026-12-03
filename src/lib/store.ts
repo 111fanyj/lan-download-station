@@ -4,6 +4,7 @@ import {
   AppSettings,
   CreateShareInput,
   DiagnosticItem,
+  MessageItem,
   NetworkAddressInfo,
   ServerStatusDto,
   ShareStatus,
@@ -11,7 +12,7 @@ import {
   TransferSessionDto,
 } from "./tauri";
 
-export type NavTab = "dashboard" | "shares" | "transfers" | "settings";
+export type NavTab = "dashboard" | "shares" | "transfers" | "messages" | "settings";
 
 interface AppStore {
   tab: NavTab;
@@ -20,6 +21,7 @@ interface AppStore {
   addresses: NetworkAddressInfo[];
   shares: ShareSummaryDto[];
   transfers: TransferSessionDto[];
+  messages: MessageItem[];
   totalSpeedBps: number;
   settings: AppSettings;
   diagnostics: DiagnosticItem[];
@@ -44,8 +46,13 @@ interface AppStore {
   refreshAddresses: () => Promise<void>;
   runDiagnostics: () => Promise<void>;
   updateSettings: (next: AppSettings) => Promise<void>;
+  regenerateMessageCode: () => Promise<void>;
+  pushMessage: (content: string) => Promise<boolean>;
+  deleteMessage: (id: string) => Promise<void>;
+  clearMessages: () => Promise<void>;
   getActiveIp: () => string;
   buildShareUrl: (token: string) => string;
+  buildMessagesUrl: () => string;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -55,6 +62,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   keepAwakeOnTransfer: true,
   selectedIp: null,
   theme: "system",
+  messageCode: "",
 };
 
 export const useAppStore = create<AppStore>((set, get) => ({
@@ -64,6 +72,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   addresses: [],
   shares: [],
   transfers: [],
+  messages: [],
   totalSpeedBps: 0,
   settings: DEFAULT_SETTINGS,
   diagnostics: [],
@@ -76,14 +85,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   bootstrap: async () => {
     try {
-      const [server, addresses, shares, transfers, settings] = await Promise.all([
-        api.getServerStatus(),
-        api.getNetworkAddresses(),
-        api.listShares(),
-        api.listTransfers(),
-        api.getSettings(),
-      ]);
-      set({ server, addresses, shares, transfers, settings });
+      const [server, addresses, shares, transfers, messages, settings] =
+        await Promise.all([
+          api.getServerStatus(),
+          api.getNetworkAddresses(),
+          api.listShares(),
+          api.listTransfers(),
+          api.listMessages(),
+          api.getSettings(),
+        ]);
+      set({ server, addresses, shares, transfers, messages, settings });
     } catch (e) {
       set({ errorMsg: String(e) });
     }
@@ -158,7 +169,50 @@ export const useAppStore = create<AppStore>((set, get) => ({
   updateSettings: async (next) => {
     try {
       const saved = await api.updateSettings(next);
-      set({ settings: saved });
+      set({ settings: saved, errorMsg: null });
+    } catch (e) {
+      set({ errorMsg: String(e) });
+    }
+  },
+
+  regenerateMessageCode: async () => {
+    try {
+      const saved = await api.regenerateMessageCode();
+      set({ settings: saved, errorMsg: null });
+    } catch (e) {
+      set({ errorMsg: String(e) });
+    }
+  },
+
+  pushMessage: async (content) => {
+    try {
+      await api.pushMessage(content);
+      const [messages, server] = await Promise.all([
+        api.listMessages(),
+        api.getServerStatus(),
+      ]);
+      set({ messages, server, errorMsg: null });
+      return true;
+    } catch (e) {
+      set({ errorMsg: String(e) });
+      return false;
+    }
+  },
+
+  deleteMessage: async (id) => {
+    try {
+      await api.deleteMessage(id);
+      const messages = await api.listMessages();
+      set({ messages });
+    } catch (e) {
+      set({ errorMsg: String(e) });
+    }
+  },
+
+  clearMessages: async () => {
+    try {
+      await api.clearMessages();
+      set({ messages: [] });
     } catch (e) {
       set({ errorMsg: String(e) });
     }
@@ -181,5 +235,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const port = get().server.port ?? get().settings.preferredPort;
     const host = ip.includes(":") ? `[${ip}]` : ip;
     return `http://${host}:${port}/${token}`;
+  },
+
+  buildMessagesUrl: () => {
+    const ip = get().getActiveIp();
+    const port = get().server.port ?? get().settings.preferredPort;
+    const host = ip.includes(":") ? `[${ip}]` : ip;
+    return `http://${host}:${port}/messages`;
   },
 }));
