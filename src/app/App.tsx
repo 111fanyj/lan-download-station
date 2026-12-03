@@ -11,7 +11,12 @@ import {
   Stethoscope,
 } from "lucide-react";
 import { useAppStore } from "../lib/store";
-import { formatSpeed, ShareSummaryDto, TransferSessionDto } from "../lib/tauri";
+import {
+  formatSpeed,
+  MessageItem,
+  ShareSummaryDto,
+  TransferSessionDto,
+} from "../lib/tauri";
 import { DashboardView } from "../features/dashboard/DashboardView";
 import { SharesView } from "../features/shares/SharesView";
 import { TransfersView } from "../features/transfers/TransfersView";
@@ -42,6 +47,7 @@ export function App() {
   const clearError = useAppStore((s) => s.clearError);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const applyTelemetry = useAppStore((s) => s.applyTelemetry);
+  const applyMessages = useAppStore((s) => s.applyMessages);
   const createShare = useAppStore((s) => s.createShare);
   const toggleServer = useAppStore((s) => s.toggleServer);
   const runDiagnostics = useAppStore((s) => s.runDiagnostics);
@@ -60,6 +66,13 @@ export function App() {
       );
     });
 
+    const unlistenMessages = listen<MessageItem[]>(
+      "messages-updated",
+      (ev) => {
+        applyMessages(ev.payload);
+      }
+    );
+
     const unlistenDrop = getCurrentWebview().onDragDropEvent((ev) => {
       if (ev.payload.type === "enter" || ev.payload.type === "over") {
         setIsDraggingOver(true);
@@ -75,9 +88,10 @@ export function App() {
 
     return () => {
       unlistenTelemetry.then((fn) => fn());
+      unlistenMessages.then((fn) => fn());
       unlistenDrop.then((fn) => fn());
     };
-  }, [bootstrap, applyTelemetry, createShare]);
+  }, [bootstrap, applyTelemetry, applyMessages, createShare]);
 
   useEffect(() => {
     const root = document.documentElement;

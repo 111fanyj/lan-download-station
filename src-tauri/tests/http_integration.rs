@@ -280,6 +280,15 @@ async fn test_message_stream_sync_and_sse() {
         .unwrap();
     assert_eq!(unauth_api.status(), 401);
 
+    let unauth_send = client
+        .post(format!("http://{addr}/messages/api/send"))
+        .header("Content-Type", "application/json")
+        .body(r#"{"content":"unauthorized reply"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_send.status(), 401);
+
     // 2. Wrong 4-char code -> 401
     let wrong_code = if code == "0000" { "1111" } else { "0000" };
     let bad_auth = client
@@ -347,7 +356,7 @@ async fn test_message_stream_sync_and_sse() {
     assert!(first_text.contains("event: messages"));
     assert!(first_text.contains(&pushed.id));
 
-    // Push second message and verify SSE pushes it immediately
+    // Push second message from desktop and verify SSE pushes it immediately
     let second = message_manager
         .push_message("second synced text".to_string())
         .unwrap();
@@ -362,6 +371,32 @@ async fn test_message_stream_sync_and_sse() {
     let second_text = String::from_utf8_lossy(&second_chunk);
     assert!(second_text.contains(&second.id));
     assert!(second_text.contains("second synced text"));
+
+    // 7. Send message back from HTML -> stored & pushed over SSE
+    let web_send = client
+        .post(format!("http://{addr}/messages/api/send"))
+        .header("Content-Type", "application/json")
+        .body(r#"{"content":"reply from html"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(web_send.status(), 200);
+    let sent_item: MessageItem =
+        serde_json::from_str(&web_send.text().await.unwrap()).unwrap();
+    assert_eq!(sent_item.content, "reply from html");
+    assert!(sent_item.sender.starts_with("web ("));
+
+    let third_chunk = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sse_res.chunk(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let third_text = String::from_utf8_lossy(&third_chunk);
+    assert!(third_text.contains(&sent_item.id));
+    assert!(third_text.contains("reply from html"));
 
     handle.abort();
 }

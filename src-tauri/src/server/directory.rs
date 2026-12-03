@@ -428,6 +428,11 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
 .msg-time {{ font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }}
 .msg-body {{ margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }}
 .msg-empty {{ padding: 28px 12px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--border); border-radius: 10px; }}
+.msg-compose {{ display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--sub); }}
+.msg-compose textarea {{ width: 100%; resize: vertical; min-height: 54px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.45; }}
+.msg-compose-foot {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+.msg-tag {{ display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); margin-right: 6px; }}
+.msg-tag.web {{ border-color: var(--accent); color: var(--accent); }}
 </style></head><body>
 <div class="wrap msg-wrap" id="msg-wrap">
   <div class="card split-files" id="split-files">
@@ -437,7 +442,7 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
     <div class="header">
       <div>
         <h1 class="title">消息流</h1>
-        <div class="muted">桌面端粘贴发送的文本将实时同步到此处</div>
+        <div class="muted">桌面端与网页端双向实时同步，支持一键复制</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <span class="msg-status"><span class="msg-dot" id="sync-dot"></span><span id="sync-text">连接中...</span></span>
@@ -447,6 +452,13 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
         </label>
         <button class="btn btn-primary" id="btn-copy-latest" type="button" style="display:none;">复制最新</button>
         <a class="btn link-files" href="/">文件分享</a>
+      </div>
+    </div>
+    <div class="msg-compose">
+      <textarea id="msg-input" rows="2" placeholder="输入或粘贴文本发回桌面端（Ctrl/Cmd + Enter 发送）..."></textarea>
+      <div class="msg-compose-foot">
+        <span id="send-err" style="color:#ef4444;font-size:12px;"></span>
+        <button class="btn btn-primary" id="btn-send-msg" type="button">发送到桌面端</button>
       </div>
     </div>
     <div class="msg-list" id="msg-list"></div>
@@ -462,6 +474,9 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
   var dotEl = document.getElementById('sync-dot');
   var statusEl = document.getElementById('sync-text');
   var copyLatestBtn = document.getElementById('btn-copy-latest');
+  var msgInput = document.getElementById('msg-input');
+  var sendBtn = document.getElementById('btn-send-msg');
+  var sendErrEl = document.getElementById('send-err');
 
   if (window.self !== window.top) {{
     if (splitToggle && splitToggle.parentElement) splitToggle.parentElement.style.display = 'none';
@@ -564,7 +579,12 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
 
       var timeSpan = document.createElement('span');
       timeSpan.className = 'msg-time';
-      timeSpan.textContent = (idx === 0 ? '最新 · ' : '') + formatTs(item.createdAt);
+      var isWeb = item.sender && item.sender !== 'desktop';
+      var tag = document.createElement('span');
+      tag.className = 'msg-tag' + (isWeb ? ' web' : '');
+      tag.textContent = isWeb ? '网页端' : '桌面端';
+      timeSpan.appendChild(tag);
+      timeSpan.appendChild(document.createTextNode((idx === 0 ? '最新 · ' : '') + formatTs(item.createdAt)));
 
       var btn = document.createElement('button');
       btn.type = 'button';
@@ -591,6 +611,54 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
     copyLatestBtn.addEventListener('click', function() {{
       if (messages.length > 0) {{
         copyText(messages[0].content, copyLatestBtn);
+      }}
+    }});
+  }}
+
+  function sendMessage() {{
+    if (!msgInput || !sendBtn) return;
+    var text = msgInput.value;
+    if (!text.trim()) return;
+    if (sendErrEl) sendErrEl.textContent = '';
+    sendBtn.disabled = true;
+    fetch('/messages/api/send', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ content: text }})
+    }})
+    .then(function(r) {{
+      if (r.status === 401) {{
+        window.location.reload();
+        return null;
+      }}
+      return r.json().then(function(data) {{ return {{ ok: r.ok, data: data }}; }});
+    }})
+    .then(function(res) {{
+      if (!res) return;
+      if (!res.ok) {{
+        if (sendErrEl) sendErrEl.textContent = (res.data && res.data.error) || '发送失败';
+        return;
+      }}
+      msgInput.value = '';
+      msgInput.focus();
+      fetchLatest();
+    }})
+    .catch(function() {{
+      if (sendErrEl) sendErrEl.textContent = '网络请求失败';
+    }})
+    .finally(function() {{
+      sendBtn.disabled = false;
+    }});
+  }}
+
+  if (sendBtn) {{
+    sendBtn.addEventListener('click', sendMessage);
+  }}
+  if (msgInput) {{
+    msgInput.addEventListener('keydown', function(e) {{
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {{
+        e.preventDefault();
+        sendMessage();
       }}
     }});
   }}

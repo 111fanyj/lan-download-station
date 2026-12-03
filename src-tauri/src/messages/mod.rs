@@ -6,12 +6,20 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+
+fn default_sender() -> String {
+    "desktop".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageItem {
     pub id: String,
     pub content: String,
     pub created_at: i64,
+    #[serde(default = "default_sender")]
+    pub sender: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,14 +57,22 @@ impl MessageManager {
     }
 
     pub fn push_message(&self, content: String) -> AppResult<MessageItem> {
+        self.push_message_from(content, "desktop".to_string())
+    }
+
+    pub fn push_message_from(&self, content: String, sender: String) -> AppResult<MessageItem> {
         if content.trim().is_empty() {
             return Err(AppError::InvalidInput("消息内容不能为空".into()));
+        }
+        if content.len() > MAX_MESSAGE_BYTES {
+            return Err(AppError::InvalidInput("单条消息内容不能超过 256 KB".into()));
         }
 
         let item = MessageItem {
             id: Uuid::new_v4().to_string(),
             content,
             created_at: Utc::now().timestamp_millis(),
+            sender,
         };
 
         if let Some(ref store) = self.store {

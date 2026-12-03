@@ -272,10 +272,23 @@ export function MessagesView() {
                     gap: 8,
                   }}
                 >
-                  <span className={styles.muted}>
-                    {idx === 0 ? "最新 · " : ""}
-                    {formatTime(item.createdAt)}
-                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span
+                      className={`${styles.tag} ${
+                        item.sender && item.sender !== "desktop"
+                          ? styles.tagOk
+                          : styles.tagMuted
+                      }`}
+                    >
+                      {item.sender && item.sender !== "desktop"
+                        ? item.sender.replace(/^web/, "网页端")
+                        : "桌面端"}
+                    </span>
+                    <span className={styles.muted}>
+                      {idx === 0 ? "最新 · " : ""}
+                      {formatTime(item.createdAt)}
+                    </span>
+                  </div>
                   <div className={styles.rowActions}>
                     <button
                       className={styles.btn}

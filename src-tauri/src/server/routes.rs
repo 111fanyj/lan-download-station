@@ -46,6 +46,11 @@ pub struct MessageAuthPayload {
     pub code: String,
 }
 
+#[derive(Deserialize)]
+pub struct MessageSendPayload {
+    pub content: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ShareStatDto {
@@ -62,6 +67,7 @@ pub fn build_router(state: HttpAppState) -> Router {
         .route("/messages", get(messages_page))
         .route("/messages/auth", post(submit_message_auth))
         .route("/messages/api/list", get(api_messages_list))
+        .route("/messages/api/send", post(api_messages_send))
         .route("/messages/events", get(messages_sse))
         .route("/{token}", get(share_index))
         .route("/{token}/", get(share_index))
@@ -152,6 +158,30 @@ async fn api_messages_list(
     }
     let messages = state.message_manager.list_messages();
     Json(messages).into_response()
+}
+
+async fn api_messages_send(
+    State(state): State<HttpAppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<MessageSendPayload>,
+) -> Response {
+    if !is_msg_authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "访问未授权，请先输入访问码" })),
+        )
+            .into_response();
+    }
+    let sender = format!("web ({})", addr.ip());
+    match state.message_manager.push_message_from(payload.content, sender) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn messages_sse(

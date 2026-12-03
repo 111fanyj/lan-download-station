@@ -38,6 +38,7 @@ interface AppStore {
     transfers: TransferSessionDto[],
     shares: ShareSummaryDto[]
   ) => void;
+  applyMessages: (messages: MessageItem[]) => void;
   createShare: (input: CreateShareInput) => Promise<ShareSummaryDto | null>;
   setShareStatus: (id: string, status: ShareStatus) => Promise<void>;
   deleteShare: (id: string) => Promise<void>;
@@ -102,6 +103,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   applyTelemetry: (totalSpeedBps, transfers, shares) => {
     set({ totalSpeedBps, transfers, shares });
+  },
+
+  applyMessages: (messages) => {
+    set({ messages });
   },
 
   createShare: async (input) => {

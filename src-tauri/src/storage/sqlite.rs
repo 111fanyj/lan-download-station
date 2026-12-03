@@ -94,10 +94,15 @@ impl SqliteStore {
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
                 content TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                sender TEXT NOT NULL DEFAULT 'desktop'
             );
             ",
         )?;
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN sender TEXT NOT NULL DEFAULT 'desktop'",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -252,8 +257,8 @@ impl SqliteStore {
     pub fn insert_message(&self, msg: &MessageItem) -> AppResult<()> {
         let conn = self.conn.lock().expect("sqlite lock poisoned");
         conn.execute(
-            "INSERT INTO messages (id, content, created_at) VALUES (?1, ?2, ?3)",
-            params![msg.id, msg.content, msg.created_at],
+            "INSERT INTO messages (id, content, created_at, sender) VALUES (?1, ?2, ?3, ?4)",
+            params![msg.id, msg.content, msg.created_at, msg.sender],
         )?;
         Ok(())
     }
@@ -261,13 +266,14 @@ impl SqliteStore {
     pub fn load_messages(&self) -> AppResult<Vec<MessageItem>> {
         let conn = self.conn.lock().expect("sqlite lock poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, content, created_at FROM messages ORDER BY created_at DESC",
+            "SELECT id, content, created_at, sender FROM messages ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(MessageItem {
                 id: row.get(0)?,
                 content: row.get(1)?,
                 created_at: row.get(2)?,
+                sender: row.get(3)?,
             })
         })?;
         let mut list = Vec::new();

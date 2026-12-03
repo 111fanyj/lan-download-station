@@ -86,6 +86,7 @@ export interface MessageItem {
   id: string;
   content: string;
   createdAt: number;
+  sender: string;
 }
 
 export const api = {

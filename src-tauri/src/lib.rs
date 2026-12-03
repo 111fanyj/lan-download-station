@@ -93,6 +93,22 @@ pub fn run() {
                 }
             });
 
+            // Push message stream updates immediately to desktop UI (including messages sent from LAN HTML)
+            let msg_handle = app.handle().clone();
+            let msg_mgr = message_manager.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut rx = msg_mgr.subscribe();
+                loop {
+                    match rx.recv().await {
+                        Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let list = msg_mgr.list_messages();
+                            let _ = msg_handle.emit("messages-updated", list);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
