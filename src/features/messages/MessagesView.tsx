@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   FilePlus2,
+  FolderOpen,
   KeyRound,
   Paperclip,
   QrCode,
@@ -16,8 +18,44 @@ import {
   X,
 } from "lucide-react";
 import { useAppStore } from "../../lib/store";
-import { formatBytes } from "../../lib/tauri";
+import { formatBytes, type PastedFileInput } from "../../lib/tauri";
 import styles from "../../app/App.module.css";
+
+interface PendingFile {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function extractClipboardFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  if (data.files && data.files.length > 0) {
+    return Array.from(data.files);
+  }
+  const files: File[] = [];
+  if (data.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+  }
+  return files;
+}
 
 function formatTime(ms: number): string {
   const d = new Date(ms);
@@ -34,18 +72,36 @@ export function MessagesView() {
   const regenerateMessageCode = useAppStore((s) => s.regenerateMessageCode);
   const pushMessage = useAppStore((s) => s.pushMessage);
   const pushMessageFiles = useAppStore((s) => s.pushMessageFiles);
+  const pushMessageBlobs = useAppStore((s) => s.pushMessageBlobs);
   const deleteMessage = useAppStore((s) => s.deleteMessage);
   const clearMessages = useAppStore((s) => s.clearMessages);
+  const openMessageFile = useAppStore((s) => s.openMessageFile);
+  const revealMessageFile = useAppStore((s) => s.revealMessageFile);
+  const saveMessageFile = useAppStore((s) => s.saveMessageFile);
   const buildMessagesUrl = useAppStore((s) => s.buildMessagesUrl);
 
   const [draft, setDraft] = useState("");
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const pendingRef = useRef<PendingFile[]>([]);
+  pendingRef.current = pendingFiles;
   const [codeDraft, setCodeDraft] = useState(settings.messageCode);
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [savedFileId, setSavedFileId] = useState<string | null>(null);
+  const [savingFileId, setSavingFileId] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState("");
+
+  useEffect(() => {
+    return () => {
+      for (const pf of pendingRef.current) {
+        if (pf.previewUrl) URL.revokeObjectURL(pf.previewUrl);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setCodeDraft(settings.messageCode);
@@ -68,14 +124,52 @@ export function MessagesView() {
     };
   }, [showQr, messagesUrl]);
 
+  const appendPendingFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    const next: PendingFile[] = files.map((file, idx) => ({
+      id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : null,
+    }));
+    setPendingFiles((prev) => [...prev, ...next]);
+  };
+
+  const removePendingFile = (id: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+  };
+
   const handleSend = async () => {
-    if (!draft.trim() || sending) return;
+    if (sending) return;
+    if (pendingFiles.length === 0 && !draft.trim()) return;
     setSending(true);
-    const ok = await pushMessage(draft);
-    setSending(false);
-    if (ok) {
-      setDraft("");
+    let ok = false;
+    if (pendingFiles.length > 0) {
+      const payload: PastedFileInput[] = await Promise.all(
+        pendingFiles.map(async (pf, idx) => ({
+          name: pf.file.name || `pasted-${idx + 1}`,
+          mime: pf.file.type || undefined,
+          dataBase64: await fileToBase64(pf.file),
+        }))
+      );
+      ok = await pushMessageBlobs(payload, draft.trim() || undefined);
+      if (ok) {
+        for (const pf of pendingFiles) {
+          if (pf.previewUrl) URL.revokeObjectURL(pf.previewUrl);
+        }
+        setPendingFiles([]);
+        setDraft("");
+      }
+    } else {
+      ok = await pushMessage(draft);
+      if (ok) {
+        setDraft("");
+      }
     }
+    setSending(false);
   };
 
   const handlePickFiles = async () => {
@@ -103,6 +197,22 @@ export function MessagesView() {
     await navigator.clipboard.writeText(content);
     setCopiedId(id);
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+  };
+
+  const handleSaveAttachment = async (msgId: string, fileId: string, fileName: string) => {
+    if (savingFileId === fileId) return;
+    const destPath = await save({
+      defaultPath: fileName,
+      title: "保存文件",
+    });
+    if (!destPath) return;
+    setSavingFileId(fileId);
+    const ok = await saveMessageFile(msgId, fileId, destPath);
+    setSavingFileId((prev) => (prev === fileId ? null : prev));
+    if (ok) {
+      setSavedFileId(fileId);
+      setTimeout(() => setSavedFileId((prev) => (prev === fileId ? null : prev)), 1800);
+    }
   };
 
   return (
@@ -208,13 +318,48 @@ export function MessagesView() {
           </div>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+            borderRadius: 10,
+            outline: isDragging ? "2px dashed var(--accent)" : "none",
+            outlineOffset: 4,
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("Files")) {
+              e.preventDefault();
+              setIsDragging(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDragging(false);
+            }
+          }}
+          onDrop={(e) => {
+            setIsDragging(false);
+            const files = extractClipboardFiles(e.dataTransfer);
+            if (files.length > 0) {
+              e.preventDefault();
+              appendPendingFiles(files);
+            }
+          }}
+        >
           <textarea
             className={styles.input}
             rows={4}
-            placeholder="在此粘贴或输入需要同步到其他设备的文本内容（Ctrl/Cmd + Enter 快速发送）..."
+            placeholder="在此粘贴文本、图片或文件，或直接拖入文件（Ctrl/Cmd + Enter 快速发送）..."
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              const files = extractClipboardFiles(e.clipboardData);
+              if (files.length > 0) {
+                e.preventDefault();
+                appendPendingFiles(files);
+              }
+            }}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
@@ -229,6 +374,76 @@ export function MessagesView() {
               lineHeight: 1.5,
             }}
           />
+          {pendingFiles.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+                padding: 8,
+                borderRadius: 8,
+                border: "1px solid var(--border)",
+                background: "var(--surface-sub, var(--bg))",
+              }}
+            >
+              {pendingFiles.map((pf) => (
+                <div
+                  key={pf.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "6px 8px",
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--surface, var(--card))",
+                    maxWidth: 260,
+                  }}
+                >
+                  {pf.previewUrl ? (
+                    <img
+                      src={pf.previewUrl}
+                      alt={pf.file.name || "粘贴的图片"}
+                      style={{
+                        width: 40,
+                        height: 40,
+                        objectFit: "cover",
+                        borderRadius: 6,
+                        flexShrink: 0,
+                      }}
+                    />
+                  ) : (
+                    <Paperclip size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+                  )}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 500,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {pf.file.name || "粘贴的文件"}
+                    </div>
+                    <div className={styles.muted} style={{ fontSize: 11 }}>
+                      {formatBytes(pf.file.size)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.iconBtn}
+                    onClick={() => removePendingFile(pf.id)}
+                    aria-label="移除附件"
+                    style={{ padding: 4 }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <div
             style={{
               display: "flex",
@@ -257,11 +472,15 @@ export function MessagesView() {
               </button>
               <button
                 className={styles.btnPrimary}
-                disabled={!draft.trim() || sending}
+                disabled={(!draft.trim() && pendingFiles.length === 0) || sending}
                 onClick={() => void handleSend()}
               >
                 <Send size={14} />
-                {sending ? "发送中..." : "发送消息"}
+                {sending
+                  ? "发送中..."
+                  : pendingFiles.length > 0
+                  ? `发送 (${pendingFiles.length} 个附件)`
+                  : "发送消息"}
               </button>
             </div>
           </div>
@@ -375,15 +594,25 @@ export function MessagesView() {
                           background: "var(--surface, var(--card))",
                         }}
                       >
-                        <div
+                        <button
+                          type="button"
+                          onClick={() => void openMessageFile(item.id, f.id)}
+                          title="点击打开文件"
                           style={{
                             display: "flex",
                             alignItems: "center",
                             gap: 8,
                             minWidth: 0,
+                            flex: 1,
+                            background: "transparent",
+                            border: "none",
+                            padding: 0,
+                            color: "inherit",
+                            cursor: "pointer",
+                            textAlign: "left",
                           }}
                         >
-                          <Paperclip size={14} color="var(--accent)" />
+                          <Paperclip size={14} color="var(--accent)" style={{ flexShrink: 0 }} />
                           <span
                             style={{
                               fontSize: 13,
@@ -395,8 +624,55 @@ export function MessagesView() {
                           >
                             {f.name}
                           </span>
+                        </button>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <span className={styles.muted} style={{ marginRight: 4 }}>
+                            {formatBytes(f.size)}
+                          </span>
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            onClick={() => void openMessageFile(item.id, f.id)}
+                            title="用系统默认应用打开"
+                          >
+                            <ExternalLink size={13} />
+                            打开
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            disabled={savingFileId === f.id}
+                            onClick={() => void handleSaveAttachment(item.id, f.id, f.name)}
+                            title="另存到本地目录"
+                          >
+                            {savedFileId === f.id ? (
+                              <Check size={13} />
+                            ) : (
+                              <Download size={13} />
+                            )}
+                            {savingFileId === f.id
+                              ? "保存中..."
+                              : savedFileId === f.id
+                              ? "已保存"
+                              : "另存为"}
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            onClick={() => void revealMessageFile(item.id, f.id)}
+                            title="在文件夹中显示"
+                            aria-label="在文件夹中显示"
+                          >
+                            <FolderOpen size={13} />
+                          </button>
                         </div>
-                        <span className={styles.muted}>{formatBytes(f.size)}</span>
                       </div>
                     ))}
                   </div>

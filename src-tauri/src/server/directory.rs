@@ -429,8 +429,18 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
 .msg-body {{ margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }}
 .msg-empty {{ padding: 28px 12px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--border); border-radius: 10px; }}
 .msg-compose {{ display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--sub); }}
+.msg-compose.is-dragover {{ outline: 2px dashed var(--accent); outline-offset: 2px; }}
 .msg-compose textarea {{ width: 100%; resize: vertical; min-height: 54px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.45; }}
-.msg-compose-foot {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+.msg-compose-foot {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }}
+.msg-pending-list {{ display: none; flex-wrap: wrap; gap: 8px; }}
+.msg-pending-list.has-items {{ display: flex; }}
+.msg-pending-item {{ display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); max-width: 240px; }}
+.msg-pending-thumb {{ width: 36px; height: 36px; object-fit: cover; border-radius: 6px; flex-shrink: 0; }}
+.msg-pending-meta {{ min-width: 0; flex: 1; }}
+.msg-pending-name {{ font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.msg-pending-size {{ font-size: 11px; color: var(--muted); }}
+.msg-pending-rm {{ border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; }}
+.msg-img-thumb {{ max-width: 220px; max-height: 160px; border-radius: 8px; border: 1px solid var(--border); display: block; object-fit: contain; background: var(--sub); margin-top: 6px; }}
 .msg-tag {{ display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); margin-right: 6px; }}
 .msg-tag.web {{ border-color: var(--accent); color: var(--accent); }}
 .msg-files {{ display: flex; flex-direction: column; gap: 6px; }}
@@ -459,11 +469,16 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
         <a class="btn link-files" href="/">文件分享</a>
       </div>
     </div>
-    <div class="msg-compose">
-      <textarea id="msg-input" rows="2" placeholder="输入或粘贴文本发回桌面端（Ctrl/Cmd + Enter 发送）..."></textarea>
+    <div class="msg-compose" id="msg-compose">
+      <textarea id="msg-input" rows="2" placeholder="输入或粘贴文本、图片、文件发回桌面端（Ctrl/Cmd + Enter 发送）..."></textarea>
+      <div class="msg-pending-list" id="msg-pending"></div>
       <div class="msg-compose-foot">
         <span id="send-err" style="color:#ef4444;font-size:12px;"></span>
-        <button class="btn btn-primary" id="btn-send-msg" type="button">发送到桌面端</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input type="file" id="msg-file-input" multiple hidden>
+          <button class="btn" id="btn-pick-file" type="button">选择文件</button>
+          <button class="btn btn-primary" id="btn-send-msg" type="button">发送到桌面端</button>
+        </div>
       </div>
     </div>
     <div class="msg-list" id="msg-list"></div>
@@ -479,9 +494,14 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
   var dotEl = document.getElementById('sync-dot');
   var statusEl = document.getElementById('sync-text');
   var copyLatestBtn = document.getElementById('btn-copy-latest');
+  var composeEl = document.getElementById('msg-compose');
   var msgInput = document.getElementById('msg-input');
+  var pendingEl = document.getElementById('msg-pending');
+  var fileInput = document.getElementById('msg-file-input');
+  var pickFileBtn = document.getElementById('btn-pick-file');
   var sendBtn = document.getElementById('btn-send-msg');
   var sendErrEl = document.getElementById('send-err');
+  var pendingFiles = [];
 
   if (window.self !== window.top) {{
     if (splitToggle && splitToggle.parentElement) splitToggle.parentElement.style.display = 'none';
@@ -642,6 +662,18 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
           acts.style.gap = '6px';
           acts.style.flexShrink = '0';
           var baseFileUrl = '/messages/f/' + encodeURIComponent(item.id) + '/' + encodeURIComponent(f.id);
+          if (f.previewable && /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(f.name || '')) {{
+            var imgLink = document.createElement('a');
+            imgLink.href = baseFileUrl;
+            imgLink.target = '_blank';
+            var thumb = document.createElement('img');
+            thumb.className = 'msg-img-thumb';
+            thumb.src = baseFileUrl;
+            thumb.alt = f.name;
+            thumb.loading = 'lazy';
+            imgLink.appendChild(thumb);
+            meta.appendChild(imgLink);
+          }}
           if (f.previewable) {{
             var prev = document.createElement('a');
             prev.className = 'mini-btn';
@@ -675,17 +707,131 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
     }});
   }}
 
+  function renderPendingFiles() {{
+    if (!pendingEl) return;
+    pendingEl.innerHTML = '';
+    if (!pendingFiles.length) {{
+      pendingEl.classList.remove('has-items');
+      return;
+    }}
+    pendingEl.classList.add('has-items');
+    pendingFiles.forEach(function(pf, idx) {{
+      var item = document.createElement('div');
+      item.className = 'msg-pending-item';
+      if (pf.previewUrl) {{
+        var img = document.createElement('img');
+        img.className = 'msg-pending-thumb';
+        img.src = pf.previewUrl;
+        img.alt = pf.file.name || '粘贴图片';
+        item.appendChild(img);
+      }}
+      var meta = document.createElement('div');
+      meta.className = 'msg-pending-meta';
+      var nm = document.createElement('div');
+      nm.className = 'msg-pending-name';
+      nm.textContent = pf.file.name || '粘贴的文件';
+      var sz = document.createElement('div');
+      sz.className = 'msg-pending-size';
+      sz.textContent = fmtBytes(pf.file.size);
+      meta.appendChild(nm);
+      meta.appendChild(sz);
+      item.appendChild(meta);
+      var rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'msg-pending-rm';
+      rm.textContent = '×';
+      rm.setAttribute('aria-label', '移除附件');
+      rm.addEventListener('click', function() {{
+        var removed = pendingFiles.splice(idx, 1)[0];
+        if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+        renderPendingFiles();
+      }});
+      item.appendChild(rm);
+      pendingEl.appendChild(item);
+    }});
+  }}
+
+  function appendPendingFiles(fileList) {{
+    if (!fileList || !fileList.length) return;
+    for (var i = 0; i < fileList.length; i++) {{
+      var f = fileList[i];
+      var previewUrl = (f.type && f.type.indexOf('image/') === 0) ? URL.createObjectURL(f) : null;
+      pendingFiles.push({{ file: f, previewUrl: previewUrl }});
+    }}
+    renderPendingFiles();
+  }}
+
+  function clearPendingFiles() {{
+    pendingFiles.forEach(function(pf) {{
+      if (pf.previewUrl) URL.revokeObjectURL(pf.previewUrl);
+    }});
+    pendingFiles = [];
+    renderPendingFiles();
+  }}
+
+  function extractClipboardFiles(dt) {{
+    if (!dt) return [];
+    if (dt.files && dt.files.length > 0) {{
+      return Array.prototype.slice.call(dt.files);
+    }}
+    var out = [];
+    if (dt.items) {{
+      for (var i = 0; i < dt.items.length; i++) {{
+        if (dt.items[i].kind === 'file') {{
+          var f = dt.items[i].getAsFile();
+          if (f) out.push(f);
+        }}
+      }}
+    }}
+    return out;
+  }}
+
+  function readFileBase64(file) {{
+    return new Promise(function(resolve, reject) {{
+      var reader = new FileReader();
+      reader.onload = function() {{
+        var res = typeof reader.result === 'string' ? reader.result : '';
+        var idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      }};
+      reader.onerror = function() {{ reject(new Error('读取文件失败')); }};
+      reader.readAsDataURL(file);
+    }});
+  }}
+
   function sendMessage() {{
     if (!msgInput || !sendBtn) return;
     var text = msgInput.value;
-    if (!text.trim()) return;
+    if (!text.trim() && pendingFiles.length === 0) return;
     if (sendErrEl) sendErrEl.textContent = '';
     sendBtn.disabled = true;
-    fetch('/messages/api/send', {{
-      method: 'POST',
-      headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ content: text }})
-    }})
+
+    var reqPromise;
+    if (pendingFiles.length > 0) {{
+      reqPromise = Promise.all(pendingFiles.map(function(pf, idx) {{
+        return readFileBase64(pf.file).then(function(b64) {{
+          return {{
+            name: pf.file.name || ('pasted-' + (idx + 1)),
+            mime: pf.file.type || null,
+            dataBase64: b64
+          }};
+        }});
+      }})).then(function(filesPayload) {{
+        return fetch('/messages/api/send-files', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ content: text.trim() || null, files: filesPayload }})
+        }});
+      }});
+    }} else {{
+      reqPromise = fetch('/messages/api/send', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ content: text }})
+      }});
+    }}
+
+    reqPromise
     .then(function(r) {{
       if (r.status === 401) {{
         window.location.reload();
@@ -700,6 +846,7 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
         return;
       }}
       msgInput.value = '';
+      clearPendingFiles();
       msgInput.focus();
       fetchLatest();
     }})
@@ -714,7 +861,46 @@ pub fn render_messages_html(initial_messages: &[MessageItem]) -> String {
   if (sendBtn) {{
     sendBtn.addEventListener('click', sendMessage);
   }}
+  if (pickFileBtn && fileInput) {{
+    pickFileBtn.addEventListener('click', function() {{
+      fileInput.click();
+    }});
+    fileInput.addEventListener('change', function() {{
+      if (fileInput.files && fileInput.files.length) {{
+        appendPendingFiles(fileInput.files);
+        fileInput.value = '';
+      }}
+    }});
+  }}
+  if (composeEl) {{
+    composeEl.addEventListener('dragover', function(e) {{
+      if (e.dataTransfer && e.dataTransfer.types && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) {{
+        e.preventDefault();
+        composeEl.classList.add('is-dragover');
+      }}
+    }});
+    composeEl.addEventListener('dragleave', function(e) {{
+      if (!composeEl.contains(e.relatedTarget)) {{
+        composeEl.classList.remove('is-dragover');
+      }}
+    }});
+    composeEl.addEventListener('drop', function(e) {{
+      composeEl.classList.remove('is-dragover');
+      var files = extractClipboardFiles(e.dataTransfer);
+      if (files.length > 0) {{
+        e.preventDefault();
+        appendPendingFiles(files);
+      }}
+    }});
+  }}
   if (msgInput) {{
+    msgInput.addEventListener('paste', function(e) {{
+      var files = extractClipboardFiles(e.clipboardData);
+      if (files.length > 0) {{
+        e.preventDefault();
+        appendPendingFiles(files);
+      }}
+    }});
     msgInput.addEventListener('keydown', function(e) {{
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {{
         e.preventDefault();

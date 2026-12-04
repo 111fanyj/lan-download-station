@@ -6,6 +6,7 @@ import {
   DiagnosticItem,
   MessageItem,
   NetworkAddressInfo,
+  PastedFileInput,
   ServerStatusDto,
   ShareStatus,
   ShareSummaryDto,
@@ -50,8 +51,12 @@ interface AppStore {
   regenerateMessageCode: () => Promise<void>;
   pushMessage: (content: string) => Promise<boolean>;
   pushMessageFiles: (paths: string[], content?: string) => Promise<boolean>;
+  pushMessageBlobs: (files: PastedFileInput[], content?: string) => Promise<boolean>;
   deleteMessage: (id: string) => Promise<void>;
   clearMessages: () => Promise<void>;
+  openMessageFile: (msgId: string, fileId: string) => Promise<boolean>;
+  revealMessageFile: (msgId: string, fileId: string) => Promise<boolean>;
+  saveMessageFile: (msgId: string, fileId: string, destPath: string) => Promise<boolean>;
   getActiveIp: () => string;
   buildShareUrl: (token: string) => string;
   buildMessagesUrl: () => string;
@@ -220,6 +225,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  pushMessageBlobs: async (files, content) => {
+    try {
+      await api.pushMessageBlobs(files, content);
+      const [messages, server] = await Promise.all([
+        api.listMessages(),
+        api.getServerStatus(),
+      ]);
+      set({ messages, server, errorMsg: null });
+      return true;
+    } catch (e) {
+      set({ errorMsg: String(e) });
+      return false;
+    }
+  },
+
   deleteMessage: async (id) => {
     try {
       await api.deleteMessage(id);
@@ -236,6 +256,39 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ messages: [] });
     } catch (e) {
       set({ errorMsg: String(e) });
+    }
+  },
+
+  openMessageFile: async (msgId, fileId) => {
+    try {
+      await api.openMessageFile(msgId, fileId);
+      set({ errorMsg: null });
+      return true;
+    } catch (e) {
+      set({ errorMsg: String(e) });
+      return false;
+    }
+  },
+
+  revealMessageFile: async (msgId, fileId) => {
+    try {
+      await api.revealMessageFile(msgId, fileId);
+      set({ errorMsg: null });
+      return true;
+    } catch (e) {
+      set({ errorMsg: String(e) });
+      return false;
+    }
+  },
+
+  saveMessageFile: async (msgId, fileId, destPath) => {
+    try {
+      await api.saveMessageFile(msgId, fileId, destPath);
+      set({ errorMsg: null });
+      return true;
+    } catch (e) {
+      set({ errorMsg: String(e) });
+      return false;
     }
   },
 

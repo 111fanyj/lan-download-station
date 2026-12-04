@@ -96,8 +96,11 @@ pub fn run() {
             ));
             let share_manager =
                 Arc::new(ShareManager::new(Some(store.clone())).expect("failed to init shares"));
-            let message_manager =
-                Arc::new(MessageManager::new(Some(store.clone())).expect("failed to init messages"));
+            let attachments_dir = app_data_dir.join("message_attachments");
+            let message_manager = Arc::new(
+                MessageManager::with_attachments_dir(Some(store.clone()), attachments_dir)
+                    .expect("failed to init messages"),
+            );
             let http_server = Arc::new(HttpServerController::new());
 
             let state = AppState {
@@ -182,8 +185,12 @@ pub fn run() {
             commands::messages::list_messages,
             commands::messages::push_message,
             commands::messages::push_message_files,
+            commands::messages::push_message_blobs,
             commands::messages::delete_message,
             commands::messages::clear_messages,
+            commands::messages::open_message_file,
+            commands::messages::reveal_message_file,
+            commands::messages::save_message_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

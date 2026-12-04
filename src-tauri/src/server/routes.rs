@@ -1,4 +1,4 @@
-use crate::messages::MessageManager;
+use crate::messages::{decode_base64, IncomingBlob, MessageManager};
 use crate::server::archive::serve_archive;
 use crate::server::auth::{PinAuthGuard, MESSAGE_COOKIE_NAME, MESSAGE_LOCK_KEY};
 use crate::server::directory::{
@@ -8,7 +8,7 @@ use crate::server::directory::{
 use crate::server::stream::serve_file;
 use crate::shares::{Share, ShareManager};
 use crate::storage::sqlite::AppSettings;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -51,6 +51,21 @@ pub struct MessageSendPayload {
     pub content: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSendBlobItem {
+    pub name: String,
+    pub mime: Option<String>,
+    pub data_base64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSendFilesPayload {
+    pub content: Option<String>,
+    pub files: Vec<MessageSendBlobItem>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ShareStatDto {
@@ -68,6 +83,10 @@ pub fn build_router(state: HttpAppState) -> Router {
         .route("/messages/auth", post(submit_message_auth))
         .route("/messages/api/list", get(api_messages_list))
         .route("/messages/api/send", post(api_messages_send))
+        .route(
+            "/messages/api/send-files",
+            post(api_messages_send_files).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
+        )
         .route(
             "/messages/f/{msg_id}/{file_id}",
             get(serve_message_file).head(serve_message_file),
@@ -179,6 +198,50 @@ async fn api_messages_send(
     }
     let sender = format!("web ({})", addr.ip());
     match state.message_manager.push_message_from(payload.content, sender) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_messages_send_files(
+    State(state): State<HttpAppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<MessageSendFilesPayload>,
+) -> Response {
+    if !is_msg_authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "访问未授权，请先输入访问码" })),
+        )
+            .into_response();
+    }
+    let mut blobs = Vec::with_capacity(payload.files.len());
+    for f in payload.files {
+        match decode_base64(&f.data_base64) {
+            Ok(data) => blobs.push(IncomingBlob {
+                name: f.name,
+                mime: f.mime,
+                data,
+            }),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let sender = format!("web ({})", addr.ip());
+    match state
+        .message_manager
+        .push_blobs_from(payload.content, blobs, sender)
+    {
         Ok(item) => (StatusCode::OK, Json(item)).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,

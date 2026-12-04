@@ -97,6 +97,12 @@ export interface MessageItem {
   attachments: MessageFileDto[];
 }
 
+export interface PastedFileInput {
+  name: string;
+  mime?: string;
+  dataBase64: string;
+}
+
 export const api = {
   createShare: (input: CreateShareInput) =>
     invoke<ShareSummaryDto>("create_share", { input }),
@@ -122,8 +128,16 @@ export const api = {
     invoke<MessageItem>("push_message", { content }),
   pushMessageFiles: (paths: string[], content?: string) =>
     invoke<MessageItem>("push_message_files", { content, paths }),
+  pushMessageBlobs: (files: PastedFileInput[], content?: string) =>
+    invoke<MessageItem>("push_message_blobs", { content, files }),
   deleteMessage: (id: string) => invoke<void>("delete_message", { id }),
   clearMessages: () => invoke<void>("clear_messages"),
+  openMessageFile: (msgId: string, fileId: string) =>
+    invoke<void>("open_message_file", { msgId, fileId }),
+  revealMessageFile: (msgId: string, fileId: string) =>
+    invoke<void>("reveal_message_file", { msgId, fileId }),
+  saveMessageFile: (msgId: string, fileId: string, destPath: string) =>
+    invoke<void>("save_message_file", { msgId, fileId, destPath }),
 };
 
 export function formatBytes(bytes: number | null | undefined): string {
