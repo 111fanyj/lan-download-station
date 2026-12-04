@@ -143,8 +143,8 @@ pub fn list_directory_entries(
 
 fn sort_entries(items: &mut [DirectoryEntryDto]) {
     items.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
+        b.modified_at
+            .cmp(&a.modified_at)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 }
@@ -1077,16 +1077,16 @@ pub fn render_directory_html(
   <div class="toolbar">
     <input class="search" id="filter" type="search" placeholder="搜索文件名...">
     <label class="btn" style="gap:5px;">
-      <input type="checkbox" id="hide-dirs" style="margin:0;">
+      <input type="checkbox" id="hide-dirs" style="margin:0;" checked>
       仅看文件
     </label>
     <select class="select" id="sort-by" aria-label="排序字段">
       <option value="name">按名称</option>
       <option value="type">按类型</option>
-      <option value="mtime">按时间</option>
+      <option value="mtime" selected>按时间</option>
       <option value="size">按大小</option>
     </select>
-    <button class="btn" id="sort-dir" type="button" title="切换升降序">↑ 升序</button>
+    <button class="btn" id="sort-dir" type="button" title="切换升降序">↓ 降序</button>
     <button class="btn btn-active" id="view-grid" type="button">网格</button>
     <button class="btn" id="view-list" type="button">列表</button>
   </div>
@@ -1121,7 +1121,7 @@ pub fn render_directory_html(
   var sortBy = document.getElementById('sort-by');
   var sortDirBtn = document.getElementById('sort-dir');
   var rows = Array.prototype.slice.call(document.querySelectorAll('#file-list .item'));
-  var asc = true;
+  var asc = false;
 
   function applySort() {{
     var field = sortBy ? sortBy.value : 'name';
@@ -1172,6 +1172,10 @@ pub fn render_directory_html(
   if (filter) filter.addEventListener('input', applyFilter);
   if (hideDirs) hideDirs.addEventListener('change', applyFilter);
 
+  // 默认显示最新文件，并隐藏文件夹；用户仍可在工具栏中切换。
+  applySort();
+  applyFilter();
+
   var zipBtn = document.getElementById('btn-zip-sel');
   var boxes = Array.prototype.slice.call(document.querySelectorAll('.sel'));
   function syncSel(){{
@@ -1192,4 +1196,76 @@ pub fn render_directory_html(
 </script>{SPLIT_MSG_PANE_AND_SCRIPT}</body></html>"#,
         entries.len()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shares::{SharePermission, ShareRoot, ShareStatus};
+    use std::path::PathBuf;
+
+    fn entry(name: &str, is_dir: bool, modified_at: i64) -> DirectoryEntryDto {
+        DirectoryEntryDto {
+            name: name.to_string(),
+            rel_path: name.to_string(),
+            is_dir,
+            size: 0,
+            modified_at,
+            mime: if is_dir {
+                "inode/directory".to_string()
+            } else {
+                "text/plain".to_string()
+            },
+            previewable: !is_dir,
+        }
+    }
+
+    #[test]
+    fn test_sort_entries_newest_first() {
+        let mut entries = vec![
+            entry("oldest.txt", false, 100),
+            entry("newest.txt", false, 300),
+            entry("middle", true, 200),
+        ];
+
+        sort_entries(&mut entries);
+
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["newest.txt", "middle", "oldest.txt"]
+        );
+    }
+
+    #[test]
+    fn test_directory_page_defaults_to_files_only_and_newest_first() {
+        let share = Share {
+            id: "share-id".to_string(),
+            token: "abcd".to_string(),
+            token_hash: "hash".to_string(),
+            display_name: "测试分享".to_string(),
+            roots: vec![ShareRoot {
+                source_path: PathBuf::from("shared"),
+                virtual_name: "shared".to_string(),
+                is_dir: true,
+            }],
+            permission: SharePermission::ReadOnly,
+            is_public_listed: false,
+            pin_hash: None,
+            created_at: 0,
+            expires_at: None,
+            max_downloads: None,
+            download_count: 0,
+            downloaded_bytes: 0,
+            status: ShareStatus::Active,
+            total_files: None,
+            total_bytes: None,
+        };
+
+        let html = render_directory_html(&share, "", &[]);
+
+        assert!(html.contains(r#"id="hide-dirs" style="margin:0;" checked"#));
+        assert!(html.contains(r#"<option value="mtime" selected>按时间</option>"#));
+        assert!(html.contains("var asc = false;"));
+        assert!(html.contains("applySort();\n  applyFilter();"));
+    }
 }

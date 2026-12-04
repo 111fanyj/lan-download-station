@@ -11,19 +11,26 @@
 
 ## 开发命令
 
+项目统一使用 Yarn 1.22.22（见 `package.json` 的 `packageManager` 字段）。
+
 ```bash
-# 安装前端依赖
-pnpm install
+# 安装前端依赖（严格按 yarn.lock）
+yarn install --frozen-lockfile
 
 # 启动桌面端开发模式
-pnpm tauri dev
+yarn desktop:dev
+
+# 仅构建前端资源
+yarn build
 
 # 运行 Rust 单元测试与集成测试
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 构建生产包
-pnpm tauri build
+# 构建生产安装包（内部会先执行 yarn build）
+yarn package
 ```
+
+生产包输出到 `src-tauri/target/release/bundle/`。调试包可使用 `yarn package:debug`。
 
 ## 文档
 

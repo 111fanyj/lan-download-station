@@ -2,12 +2,19 @@
   "name": "lan-download-station",
   "private": true,
   "version": "0.1.0",
+  "packageManager": "yarn@1.22.22",
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "desktop:dev": "tauri dev",
+    "package": "tauri build",
+    "package:debug": "tauri build --debug"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
